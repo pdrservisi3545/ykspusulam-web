@@ -1,3 +1,11 @@
+/* === SINAV SEÇİMİ (2027 YKS ↔ 2028 Maarif) — sabitler === */
+const HEDEF_SINAV = '2027';
+const KEY_EK = '';
+const SINAV_URL = { '2027': null, 'maarif': 'maarif/index.html' };
+const SINAV_BILGI = {
+  '2027':   { ad: '2027 YKS',           kisa: '2027 YKS',  alt: 'Mevcut müfredat · TYT / AYT / YDT', ikon: '📘' },
+  'maarif': { ad: '2028 YKS · Maarif',  kisa: '2028 Maarif', alt: 'Yeni Maarif modeli · TYT güncel, AYT/YDT yakında', ikon: '🆕' }
+};
 // ============================================================
 //  VERİ YAPISI
 // ============================================================
@@ -301,7 +309,7 @@ function cloudSaveUser(user) {
 }
 async function cloudLoadDoc(col, id) {
   if (!cloud.on) return null;
-  try { const doc = await cloud.db.collection(col).doc(id).get(); return doc.exists ? doc.data() : null; }
+  try { const doc = await cloud.db.collection(col).doc(id).get(); let d = doc.exists ? doc.data() : null; if (col === 'states' && d && d.maarif !== undefined) { d = Object.assign({}, d); delete d.maarif; } return d; }
   catch(e){ console.warn(e); return null; }
 }
 // Buluta yazma 1 saniye "debounce" edilir (her tuşta buluta gitmesin diye), ANCAK bu 1 saniyelik
@@ -480,7 +488,7 @@ function mesajAliciListesi() {
     return liste;
   }
   if (currentUser.role === 'ogretmen') {
-    const ogrenciler = users.filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id);
+    const ogrenciler = users.filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id && hedefSinavOf(u) === HEDEF_SINAV);
     const liste = [];
     ogrenciler.forEach(o => {
       liste.push({ id: o.id, role: 'ogrenci', name: o.name, etiket: '🎓 ' + o.name + ' (Öğrenci)' });
@@ -507,6 +515,138 @@ const USERS_KEY = 'ykspusulam_users';
 const SESSION_KEY = 'ykspusulam_session';
 let authRole = null; // 'ogrenci' | 'veli' | 'ogretmen'
 let currentUser = null;
+
+// ============================================================
+//  🎯 HAZIRLANACAĞIM SINAV — 2027 YKS (mevcut sistem) ↔ 2028 YKS Maarif
+//  Öğrenci kayıt olurken sınavını seçer (user.hedefSinav). Giriş yapınca doğru sisteme yönlendirilir.
+//  Eski öğrencilerde bu alan yoktur → '2027' sayılır. Veli, çocuğunun sistemine yönlenir.
+//  Öğretmen iki sistemi de açabilir; her sistemde kendi sınavının öğrencilerini görür.
+// ============================================================
+function hedefSinavOf(u) { return (u && u.hedefSinav === 'maarif') ? 'maarif' : '2027'; }
+let regSinavSecili = null;
+function regSinavCiz() {
+  const el = document.getElementById('regSinavBtns');
+  if (!el) return;
+  el.innerHTML = ['2027', 'maarif'].map(k => {
+    const b = SINAV_BILGI[k], a = (regSinavSecili === k);
+    return `<button type="button" onclick="regSinavSec('${k}')" style="display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin-bottom:8px;padding:12px 14px;border-radius:12px;cursor:pointer;font-family:inherit;border:2px solid ${a ? 'var(--accent)' : 'var(--border)'};background:${a ? 'var(--surface2)' : 'var(--surface)'};color:var(--text);">
+      <span style="font-size:1.5rem;">${b.ikon}</span>
+      <span style="flex:1;min-width:0;"><span style="display:block;font-weight:800;font-size:0.92rem;">${b.ad}</span><span style="display:block;font-size:0.74rem;color:var(--text3);margin-top:2px;">${b.alt}</span></span>
+      <span style="font-weight:900;color:var(--accent);">${a ? '✓' : ''}</span></button>`;
+  }).join('');
+}
+function regSinavSec(k) { regSinavSecili = k; regSinavCiz(); const e = document.getElementById('regError'); if (e) e.textContent = ''; }
+
+let sinavYonlendiriliyor = false;
+function sinavYonlendir() {
+  try {
+    if (sinavYonlendiriliyor || !currentUser || currentUser.misafir) return false;
+    let hedef = null;
+    if (currentUser.role === 'ogrenci') hedef = hedefSinavOf(currentUser);
+    else if (currentUser.role === 'veli' && currentUser.studentId) {
+      const c = getUsers().find(u => u.id === currentUser.studentId);
+      if (c) hedef = hedefSinavOf(c);
+    }
+    if (!hedef || hedef === HEDEF_SINAV) return false;
+    const url = SINAV_URL[hedef];
+    if (!url) return false;
+    // Sonsuz yönlendirme döngüsüne karşı emniyet: 20 sn içinde 3'ten fazla yönlendirme yapma.
+    try {
+      const simdi = Date.now();
+      let g = JSON.parse(sessionStorage.getItem('ykspusulam_yonlendirme') || '[]').filter(t => simdi - t < 20000);
+      if (g.length >= 3) return false;
+      g.push(simdi);
+      sessionStorage.setItem('ykspusulam_yonlendirme', JSON.stringify(g));
+    } catch (e) {}
+    sinavYonlendiriliyor = true;
+    try { cloudFlushAllPending(); } catch (e) {}
+    location.replace(url);
+    return true;
+  } catch (e) { return false; }
+}
+function sinavTopbarEkle() {
+  try {
+    if (!currentUser || currentUser.misafir || currentUser.role !== 'ogrenci') return;
+    const sag = document.getElementById('topName') && document.getElementById('topName').parentNode;
+    if (!sag || document.getElementById('sinavSecBtn')) return;
+    const b = document.createElement('button');
+    b.id = 'sinavSecBtn'; b.type = 'button';
+    b.title = 'Hazırlandığım sınavı değiştir';
+    b.textContent = SINAV_BILGI[HEDEF_SINAV].ikon + ' ' + SINAV_BILGI[HEDEF_SINAV].kisa;
+    b.style.cssText = 'background:none;border:1px solid var(--border);border-radius:20px;padding:6px 10px;cursor:pointer;font-size:0.72rem;font-weight:800;color:inherit;font-family:inherit;white-space:nowrap;';
+    b.onclick = sinavPaneliAc;
+    sag.insertBefore(b, sag.firstChild);
+  } catch (e) {}
+}
+function sinavAyarSatiri() {
+  if (!currentUser || currentUser.misafir || currentUser.role !== 'ogrenci') return '';
+  const b = SINAV_BILGI[HEDEF_SINAV];
+  return `<div style="font-weight:800;font-size:0.92rem;margin:14px 0 10px;">🎯 Hazırlandığım Sınav</div>
+    <button type="button" onclick="sinavPaneliAc()" style="display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin-bottom:10px;padding:12px 14px;border-radius:12px;cursor:pointer;font-family:inherit;border:1px solid var(--border);background:var(--surface2);color:var(--text);">
+      <span style="font-size:1.4rem;">${b.ikon}</span>
+      <span style="flex:1;min-width:0;"><span style="display:block;font-weight:800;font-size:0.9rem;">${b.ad}</span><span style="display:block;font-size:0.72rem;color:var(--text3);margin-top:2px;">Değiştirmek için dokun</span></span>
+      <span style="font-weight:900;">›</span></button>`;
+}
+function sinavOgretmenSerit() {
+  const d = HEDEF_SINAV === 'maarif' ? '2027' : 'maarif';
+  return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:8px 12px;margin-bottom:14px;font-size:0.78rem;">
+    <span>${SINAV_BILGI[HEDEF_SINAV].ikon} Şu an: <b>${SINAV_BILGI[HEDEF_SINAV].ad}</b> öğrencileri</span>
+    <button type="button" class="btn-link" style="margin:0;padding:4px 8px;font-weight:800;" onclick="sinavSecildi('${d}')">${SINAV_BILGI[d].ikon} ${SINAV_BILGI[d].ad} panelini aç ›</button></div>`;
+}
+function sinavPaneliAc() {
+  if (!currentUser) return;
+  appModalKapat();
+  const ogr = currentUser.role === 'ogrenci';
+  const kart = k => {
+    const b = SINAV_BILGI[k], a = (k === HEDEF_SINAV);
+    return `<button type="button" onclick="sinavSecildi('${k}')" style="display:flex;align-items:center;gap:10px;width:100%;text-align:left;margin-bottom:8px;padding:12px 14px;border-radius:12px;cursor:pointer;font-family:inherit;border:2px solid ${a ? 'var(--accent)' : 'var(--border)'};background:${a ? 'var(--surface2)' : 'var(--surface)'};color:var(--text);">
+      <span style="font-size:1.5rem;">${b.ikon}</span>
+      <span style="flex:1;min-width:0;"><span style="display:block;font-weight:800;font-size:0.92rem;">${b.ad}</span><span style="display:block;font-size:0.74rem;color:var(--text3);margin-top:2px;">${b.alt}</span></span>
+      <span style="font-weight:900;color:var(--accent);">${a ? '✓' : ''}</span></button>`;
+  };
+  const wrap = document.createElement('div');
+  wrap.id = 'appModalRoot'; wrap.className = 'appModalOverlay';
+  wrap.innerHTML = `<div class="appModalBox" style="max-width:420px;">
+    <div class="appModalTitle">🎯 Hazırlandığım Sınav</div>
+    <div class="appModalText" style="margin-bottom:12px;">${ogr ? 'Hazırlanacağın sınavı seç. İki sistemin ilerlemesi ayrı tutulur; geri dönersen kaldığın yerden devam edersin.' : 'Hangi sınavın panelini açmak istiyorsun?'}</div>
+    ${['2027', 'maarif'].map(kart).join('')}
+    <button class="appModalBtn ghost" style="width:100%;margin-top:4px;" onclick="appModalKapat()">Kapat</button></div>`;
+  document.body.appendChild(wrap);
+  wrap.addEventListener('click', (e) => { if (e.target === wrap) appModalKapat(); });
+}
+function sinavSecildi(k) {
+  if (!currentUser || !SINAV_BILGI[k]) return;
+  appModalKapat();
+  if (k === HEDEF_SINAV) return;
+  if (currentUser.role === 'ogrenci') {
+    appConfirm('🎯 Sınavı değiştir', SINAV_BILGI[k].ad + ' sistemine geçmek istiyor musun? Şu anki ilerlemen silinmez, burada saklanır.', 'Evet, geç', () => sinavDegistirUygula(k));
+  } else {
+    try { cloudFlushAllPending(); } catch (e) {}
+    location.href = SINAV_URL[k];
+  }
+}
+async function sinavDegistirUygula(k) {
+  const eski = currentUser.hedefSinav;
+  currentUser.hedefSinav = k;
+  let ok = true;
+  try {
+    if (cloud.on) ok = await cloudSaveUser(currentUser);
+    else saveUsers(getUsers().map(u => u.id === currentUser.id ? Object.assign({}, u, { hedefSinav: k }) : u));
+  } catch (e) { ok = false; }
+  if (!ok) {
+    currentUser.hedefSinav = eski;
+    appConfirm('⚠️ Kaydedilemedi', 'Sınav tercihin buluta kaydedilemedi. İnternet bağlantını kontrol edip tekrar dene.', 'Tamam', function () {});
+    return;
+  }
+  sinavYonlendir();
+}
+const _enterApp_sinav = enterApp;
+enterApp = async function () {
+  const r = await _enterApp_sinav.apply(this, arguments);
+  sinavTopbarEkle();
+  return r;
+};
+
 
 function getUsers() {
   if (cloud.on) return cloud.users;
@@ -617,6 +757,9 @@ function showRegister() {
   document.getElementById('regTitle').textContent = m.icon + ' ' + m.ad + ' Kayıt';
   const studentWrap = document.getElementById('regStudentWrap');
   studentWrap.style.display = (authRole === 'veli') ? 'block' : 'none';
+  regSinavSecili = null;
+  { const sw = document.getElementById('regSinavWrap'); if (sw) sw.style.display = (authRole === 'ogrenci') ? 'block' : 'none'; }
+  regSinavCiz();
   ['regName','regEmail','regPhone','regPass'].forEach(i => document.getElementById(i).value = '');
   if (authRole === 'veli') {
     document.getElementById('regStudentKod').value = '';
@@ -652,6 +795,7 @@ async function doRegister() {
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { err.textContent = 'Geçerli bir e-posta adresi gir.'; return; }
   if (!phone || phone.length < 10) { err.textContent = 'Geçerli bir cep telefonu gir (en az 10 hane).'; return; }
   if (!pass || pass.length < 6) { err.textContent = 'Şifre en az 6 karakter olmalı.'; return; }
+  if (authRole === 'ogrenci' && !regSinavSecili) { err.textContent = 'Lütfen hazırlanacağın sınavı seç (2027 YKS veya 2028 Maarif).'; return; }
 
   const users = getUsers();
   if (users.some(u => u.email === email)) { err.textContent = 'Bu e-posta ile kayıtlı bir hesap zaten var.'; return; }
@@ -712,7 +856,7 @@ async function doRegister() {
     studentId: studentId,
     createdAt: Date.now()
   };
-  if (authRole === 'ogrenci') user.kod = generateStudentCode(users);
+  if (authRole === 'ogrenci') { user.kod = generateStudentCode(users); user.hedefSinav = regSinavSecili; }
   users.push(user);
   if (cloud.on) {
     // Yazma işleminin GERÇEKTEN buluta ulaştığından emin oluyoruz — daha önce
@@ -942,6 +1086,7 @@ function arayuzAyarPaneliAc(yenile) {
       <div class="appModalTitle">⚙️ Ayarlar</div>
       <div style="font-weight:800;font-size:0.92rem;margin-bottom:10px;">🎨 Arayüz Modu</div>
       ${secenekler}
+      ${sinavAyarSatiri()}
       <button class="appModalBtn ghost" style="width:100%;margin-top:4px;" onclick="appModalKapat()">Kapat</button>
     </div>`;
   document.body.appendChild(wrap);
@@ -1085,6 +1230,7 @@ async function enterApp() {
   document.getElementById('authScreen').style.display = 'none';
   yuklemeGoster();
   ogrenciBulutDurumBelirsiz = false;
+  if (currentUser && currentUser.role === 'ogrenci' && sinavYonlendir()) return;
 
   // Bulut modunda: role göre gerekli verileri önceden indir.
   // Bu işlem ne olursa olsun uygulamayı SONSUZA KADAR bekletmesin diye
@@ -1098,7 +1244,9 @@ async function enterApp() {
       if (currentUser.role === 'ogrenci') {
         try {
           const doc = await cloud.db.collection('states').doc(currentUser.id).get();
-          cloud.states[currentUser.id] = doc.exists ? doc.data() : null;
+          let d0 = doc.exists ? doc.data() : null;
+          if (d0 && d0.maarif !== undefined) { d0 = Object.assign({}, d0); delete d0.maarif; }
+          cloud.states[currentUser.id] = d0;
         } catch(e) {
           console.warn('Öğrenci verisi okunamadı (ağ/izin hatası):', e);
           ogrenciBulutDurumBelirsiz = true; // var mı yok mu bilmiyoruz -- ASLA "yeni öğrenci" sayma
@@ -1107,7 +1255,7 @@ async function enterApp() {
       } else {
         await cloudRefreshUsers();
         const ids = (currentUser.role === 'ogretmen')
-          ? getUsers().filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id).map(u => u.id)
+          ? getUsers().filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id && hedefSinavOf(u) === HEDEF_SINAV).map(u => u.id)
           : (currentUser.studentId ? [currentUser.studentId] : []);
         for (const id of ids) {
           cloud.states[id]   = await cloudLoadDoc('states', id);
@@ -1124,6 +1272,7 @@ async function enterApp() {
     } catch(e) { console.warn('Bulut verisi yüklenirken sorun oluştu:', e); ogrenciBulutDurumBelirsiz = true; }
     if (zamanAsimiOldu && currentUser.role === 'ogrenci') ogrenciBulutDurumBelirsiz = true;
   }
+  if (sinavYonlendir()) return;
   yuklemeGizle();
 
   if (currentUser.role === 'ogrenci') {
@@ -1225,7 +1374,7 @@ function renderRolePanel() {
     <div style="min-height:100vh;background:var(--bg);padding:20px;">
       <div style="max-width:${tv.sub === 'program' ? '1100px' : '720px'};margin:0 auto;">
         <div class="setup-card" style="max-width:none;">
-          ${inner}
+          ${currentUser.role === 'ogretmen' ? sinavOgretmenSerit() : ''}${inner}
           <button class="btn-link" onclick="cikisOnayla()" style="margin-top:24px;color:var(--red);">🚪 Çıkış Yap</button>
         </div>
       </div>
@@ -1489,7 +1638,7 @@ function studentOzet(o) {
 // ---------- ÖĞRETMEN GÖRÜNÜMLERİ ----------
 function renderTeacherView() {
   const users = getUsers();
-  const ogrenciler = users.filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id);
+  const ogrenciler = users.filter(u => u.role === 'ogrenci' && u.teacherId === currentUser.id && hedefSinavOf(u) === HEDEF_SINAV);
 
   // Ana sayfa (giriş yapılınca ilk gösterilen ekran)
   if (tv.view === 'home') {
