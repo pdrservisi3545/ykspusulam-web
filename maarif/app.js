@@ -631,6 +631,236 @@ enterApp = async function () {
   return r;
 };
 
+// ============================================================
+//  🏁 REHBER ÖĞRETMEN › TAMAMLANAN KONULAR  (yalnızca öğretmen görür)
+//  Ders → Konu → Test ayrıntısı. Soru Bankası (seviye bazlı) + Veri Girişi testleri birlikte, başarı oranlarıyla.
+//  • Konu durumu: ⚪ Başlamadı · 🔵 Çalışıyor · 🟢 Tamamlandı · 🟠 Tekrar gerekli
+//  • Ders ilerleme çubuğu · Zaman filtresi (Tümü / Son 7 gün / Son 30 gün) · "Dikkat gerektiren konular" listesi
+// ============================================================
+let tvTk = { ders: null, ki: null, sure: 'tumu', sirala: 'sira' };
+const TK_SURE = { tumu: ['Tümü', 0], hafta: ['Son 7 gün', 7], ay: ['Son 30 gün', 30] };
+const TK_DURUM = {
+  baslamadi: { ad: 'Başlamadı',       renk: '#6b7280', zemin: 'rgba(107,114,128,0.14)', ik: '⚪', sira: 2 },
+  calisiyor: { ad: 'Çalışıyor',       renk: '#2563eb', zemin: 'rgba(37,99,235,0.12)',   ik: '🔵', sira: 3 },
+  tamam:     { ad: 'Tamamlandı',      renk: '#16a34a', zemin: 'rgba(22,163,74,0.14)',   ik: '🟢', sira: 4 },
+  tekrar:    { ad: 'Tekrar gerekli',  renk: '#ea580c', zemin: 'rgba(234,88,12,0.14)',   ik: '🟠', sira: 1 }
+};
+function tvTkAc(id) { tvTk = { ders: null, ki: null, sure: 'tumu', sirala: 'sira' }; tvGo('student', id, 'tamamlanan'); }
+function tvTkYenile() { renderRolePanel(); try { window.scrollTo(0, 0); } catch (e) {} }
+function tvTkDers(k) { tvTk.ders = k; tvTk.ki = null; tvTkYenile(); }
+function tvTkKonu(dersKey, ki) { if (dersKey) tvTk.ders = dersKey; tvTk.ki = ki; tvTkYenile(); }
+function tvTkGeri() { if (tvTk.ki !== null) tvTk.ki = null; else tvTk.ders = null; tvTkYenile(); }
+function tvTkSure(k) { if (TK_SURE[k]) { tvTk.sure = k; tvTkYenile(); } }
+function tvTkSirala(k) { tvTk.sirala = k; tvTkYenile(); }
+function tvTkKesim() { const g = (TK_SURE[tvTk.sure] || TK_SURE.tumu)[1]; return g ? Date.now() - g * 86400000 : 0; }
+function tvTkRenkOf(p) { return p === null ? 'var(--text3)' : p >= 75 ? 'var(--green)' : p >= 50 ? 'var(--accent)' : 'var(--red)'; }
+function tvTkPct(d, y, n) { return n > 0 ? Math.round(((d - y / 4) / n) * 100) : null; }
+function tvTkPctYaz(p) { return p === null ? '—' : (p < 0 ? '-%' + Math.abs(p) : '%' + p); }
+function tvTkTarih(ts) { if (!ts) return ''; const dt = new Date(ts); return isNaN(dt) ? '' : String(dt.getDate()).padStart(2, '0') + '.' + String(dt.getMonth() + 1).padStart(2, '0') + '.' + dt.getFullYear(); }
+function tvTkYakinda(sn) { try { return typeof maarifYakindaMi === 'function' && maarifYakindaMi(sn); } catch (e) { return false; } }
+
+// SORULAR → { 'ders|konu': { seviye: [soru] } } ve ders başına listede olmayan ek konular
+let _tkIdx = null, _tkIdxN = -1, _tkEk = {};
+function tvTkIndex() {
+  const n = (typeof SORULAR !== 'undefined' && SORULAR) ? SORULAR.length : 0;
+  if (_tkIdx && _tkIdxN === n) return _tkIdx;
+  const sev = {}; SB_SEVIYELER.forEach(x => { sev[x[0]] = 1; });
+  const idx = {}; _tkEk = {};
+  (typeof SORULAR !== 'undefined' ? SORULAR : []).forEach(q => {
+    if (!q || !q.konu || !q.ders || !sev[q.seviye]) return;
+    const k = q.ders + '|' + q.konu;
+    if (!idx[k]) { idx[k] = {}; (_tkEk[q.ders] = _tkEk[q.ders] || []).push(q.konu); }
+    (idx[k][q.seviye] = idx[k][q.seviye] || []).push(q);
+  });
+  _tkIdx = idx; _tkIdxN = n;
+  return idx;
+}
+// Dersin konu listesi: müfredat konuları + soruları olup listede bulunmayan konular (sona eklenir)
+function tvTkKonular(d) {
+  tvTkIndex();
+  const ks = d.kazanimlar.slice();
+  (_tkEk[d.key] || []).forEach(k => { if (ks.indexOf(k) === -1) ks.push(k); });
+  return ks;
+}
+function tvTkKonuVeri(s, d, ki, kesim) {
+  const konuAd = tvTkKonular(d)[ki];
+  const grup = tvTkIndex()[d.key + '|' + konuAd] || {};
+  const sb = s.sb || {}, cev = sb.cevaplar || {}, ts = sb.cevapTs || {};
+  const sev = [];
+  SB_SEVIYELER.forEach(x => {
+    const liste = grup[x[0]]; if (!liste || !liste.length) return;
+    let c = 0, dd = 0, yy = 0, fc = 0, fd = 0, fy = 0, son = 0;
+    liste.forEach(q => {
+      const a = cev[q.id]; if (!a) return;
+      const dogru = (a === q.dogru);
+      c++; if (dogru) dd++; else yy++;
+      const t = ts[q.id] || 0;
+      if (t > son) son = t;
+      if (!kesim || t >= kesim) { fc++; if (dogru) fd++; else fy++; }
+    });
+    sev.push({ sv: x[0], ik: x[1], ad: x[2], top: liste.length, c, d: dd, y: yy, fc, fd, fy, ts: son, tamam: c === liste.length });
+  });
+  const vg = [];
+  let vD = 0, vY = 0, vB = 0, fvD = 0, fvY = 0, fvB = 0, vSon = 0;
+  if (ki < d.kazanimlar.length) {
+    const max = vgKonuTestSayisi(d.key, ki);
+    for (let t = 1; t <= max; t++) {
+      const v = vgSGetir(s, 'vgkz_' + d.key + '_' + ki + '_' + t) || {};
+      const a = +v.d || 0, b = +v.y || 0, c = +v.b || 0;
+      if (!(a || b || c)) continue;
+      vg.push({ t, d: a, y: b, b: c, ts: v.ts || 0 });
+      vD += a; vY += b; vB += c; if ((v.ts || 0) > vSon) vSon = v.ts || 0;
+      if (!kesim || (v.ts || 0) >= kesim) { fvD += a; fvY += b; fvB += c; }
+    }
+  }
+  const sbD = sev.reduce((a, x) => a + x.d, 0), sbY = sev.reduce((a, x) => a + x.y, 0), sbC = sev.reduce((a, x) => a + x.c, 0);
+  const fsbD = sev.reduce((a, x) => a + x.fd, 0), fsbY = sev.reduce((a, x) => a + x.fy, 0), fsbC = sev.reduce((a, x) => a + x.fc, 0);
+  const D = sbD + vD, Y = sbY + vY, N = sbC + vD + vY + vB;
+  const fD = fsbD + fvD, fY = fsbY + fvY, fN = fsbC + fvD + fvY + fvB;
+  const bitti = !!(s.vg && s.vg['vgkbitti_' + d.key + '_' + ki] === '1');
+  const sbHepsi = sev.length > 0 && sev.every(x => x.tamam);
+  const pct = tvTkPct(D, Y, N);
+  let durum;
+  if (N === 0 && !bitti) durum = 'baslamadi';
+  else if (bitti || sbHepsi) durum = (pct !== null && pct < 50 && N >= 5) ? 'tekrar' : 'tamam';
+  else durum = (pct !== null && pct < 50 && N >= 10) ? 'tekrar' : 'calisiyor';
+  const son = Math.max(vSon, ...sev.map(x => x.ts), 0);
+  return { konuAd, sev, vg, D, Y, N, B: vB, pct, fD, fY, fN, fpct: tvTkPct(fD, fY, fN), bitti, durum, son, vD, vY, vB, sbD, sbY, sbC };
+}
+function tvTkDurumChip(du) {
+  const t = TK_DURUM[du];
+  return `<span style="display:inline-block;padding:3px 9px;border-radius:12px;font-size:0.68rem;font-weight:800;background:${t.zemin};color:${t.renk};white-space:nowrap;">${t.ik} ${t.ad}</span>`;
+}
+function tvTkSureSecici() {
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">` + Object.keys(TK_SURE).map(k => {
+    const a = tvTk.sure === k;
+    return `<button type="button" onclick="tvTkSure('${k}')" style="padding:6px 12px;border-radius:16px;font-size:0.74rem;font-weight:800;cursor:pointer;font-family:inherit;border:1px solid ${a ? 'var(--accent)' : 'var(--border)'};background:${a ? 'var(--accent)' : 'var(--surface2)'};color:${a ? '#fff' : 'var(--text2)'};">${TK_SURE[k][0]}</button>`;
+  }).join('') + `</div>`;
+}
+// "Sorular" tuşu: öğrencinin o konuda (ve istenirse seviyede) çözdüğü soruları Çözülen Sorular ekranında açar
+function tvTkSorular(studentId, dersKey, ki, sv) {
+  const d = vgTumDersler().find(x => x.key === dersKey); if (!d) return;
+  const b = kvzDersBilgi(dersKey) || {};
+  tvCs = { kaynak: 'sb', sinav: b.sinav || d.sinav || null, ders: dersKey, konu: tvTkKonular(d)[ki], sv: sv || null, from: 'tk', deneme: null, filtre: 'hepsi', limit: 20 };
+  tvGo('student', studentId, 'cozulen');
+}
+
+function renderTamamlananKonular(o) {
+  const s = getStudentState(o.id);
+  const baslik = (t, geri) => `<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">${geri ? `<button class="btn-link" style="margin:0;" onclick="tvTkGeri()">← Geri</button>` : ''}<h3 style="font-size:1rem;margin:0;">${t}</h3></div>`;
+  if (!s) return '<div class="pmeta">Bu öğrencinin verisi henüz bulunamadı. Öğrenci veri girdiğinde burada görünecek.</div>';
+  const dersler = vgTumDersler().filter(d => !tvTkYakinda(d.sinav));
+  const kesim = tvTkKesim();
+
+  // ── 1) DERS LİSTESİ ──
+  if (!tvTk.ders) {
+    let html = baslik('🏁 Tamamlanan Konular — ' + o.name, false)
+      + '<p class="pmeta" style="margin-bottom:12px;">Hangi ders ve konuda neler yapıldığını başarı oranlarıyla gör. Soru Bankası\'nda çözülenler ve Veri Girişi\'ne girilen testler birlikte sayılır.</p>'
+      + tvTkSureSecici();
+    // Dikkat gerektiren konular (tüm zamanlar): düşük başarılı, tekrar gereken konular
+    const dikkat = [];
+    dersler.forEach(d => tvTkKonular(d).forEach((_, ki) => {
+      const v = tvTkKonuVeri(s, d, ki, 0);
+      if (v.durum === 'tekrar') dikkat.push({ d, ki, v });
+    }));
+    dikkat.sort((a, b) => (a.v.pct === null ? 0 : a.v.pct) - (b.v.pct === null ? 0 : b.v.pct));
+    if (dikkat.length) {
+      html += `<div style="background:rgba(234,88,12,0.08);border:1px solid rgba(234,88,12,0.35);border-radius:14px;padding:10px 12px;margin-bottom:14px;">
+        <div style="font-weight:800;font-size:0.86rem;margin-bottom:6px;">🟠 Dikkat gerektiren konular (${dikkat.length})</div>
+        <div class="pmeta" style="margin-bottom:6px;">Çalışılmış ama başarısı %50'nin altında kalan konular — en düşük başarı en üstte.</div>`
+        + dikkat.slice(0, 8).map(x => `<div onclick="tvTkKonu('${x.d.key}',${x.ki})" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-top:1px solid rgba(234,88,12,0.2);">
+          <div style="min-width:0;"><div style="font-size:0.8rem;font-weight:700;">${x.v.konuAd}</div><div class="pmeta">${x.d.sinav} ${x.d.ad} · ${x.v.N} soru</div></div>
+          <div style="font-weight:900;color:${tvTkRenkOf(x.v.pct)};white-space:nowrap;">${tvTkPctYaz(x.v.pct)} ›</div></div>`).join('')
+        + (dikkat.length > 8 ? `<div class="pmeta" style="margin-top:6px;">… ve ${dikkat.length - 8} konu daha (ders içinde "Önce sorunlular" sıralamasıyla görebilirsin).</div>` : '')
+        + `</div>`;
+    }
+    ['TYT', 'AYT', 'YDT'].forEach(sn => {
+      const grup = dersler.filter(d => d.sinav === sn);
+      if (!grup.length) return;
+      html += `<div style="font-weight:800;font-size:0.86rem;margin:${html.indexOf('panel-list-item') > -1 ? 14 : 4}px 0 8px;">${sn}</div>`;
+      grup.forEach(d => {
+        const say = { baslamadi: 0, calisiyor: 0, tamam: 0, tekrar: 0 };
+        let dd = 0, yy = 0, nn = 0;
+        const kl = tvTkKonular(d);
+        kl.forEach((_, ki) => { const v = tvTkKonuVeri(s, d, ki, kesim); say[v.durum]++; dd += v.fD; yy += v.fY; nn += v.fN; });
+        const p = tvTkPct(dd, yy, nn);
+        const yuzde = kl.length ? Math.round(say.tamam / kl.length * 100) : 0;
+        html += `<div class="panel-list-item" style="cursor:pointer;display:block;" onclick="tvTkDers('${d.key}')">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <div class="pname">${d.emoji || '📘'} ${d.ad}</div>
+            <div style="font-weight:900;color:${tvTkRenkOf(p)};white-space:nowrap;">${tvTkPctYaz(p)} ›</div></div>
+          <div style="height:8px;border-radius:6px;background:var(--border);overflow:hidden;margin:8px 0 6px;"><div style="height:100%;width:${yuzde}%;background:var(--green);"></div></div>
+          <div class="pmeta"><b>${say.tamam}/${kl.length}</b> konu tamamlandı · 🔵 ${say.calisiyor} çalışıyor${say.tekrar ? ' · 🟠 ' + say.tekrar + ' tekrar' : ''} · ⚪ ${say.baslamadi} başlamadı · ${nn} soru${tvTk.sure !== 'tumu' ? ' (' + TK_SURE[tvTk.sure][0].toLowerCase() + ')' : ''}</div></div>`;
+      });
+    });
+    return html;
+  }
+
+  const d = dersler.find(x => x.key === tvTk.ders);
+  if (!d) { tvTk.ders = null; return renderTamamlananKonular(o); }
+  const konular = tvTkKonular(d);
+
+  // ── 2) KONU LİSTESİ ──
+  if (tvTk.ki === null) {
+    let liste = konular.map((k, ki) => ({ ki, v: tvTkKonuVeri(s, d, ki, kesim), vAll: null }));
+    liste.forEach(x => { x.vAll = (kesim ? tvTkKonuVeri(s, d, x.ki, 0) : x.v); });
+    if (kesim) liste = liste.filter(x => x.v.fN > 0).sort((a, b) => b.v.son - a.v.son);
+    else if (tvTk.sirala === 'oncelik') {
+      liste.sort((a, b) => (TK_DURUM[a.v.durum].sira - TK_DURUM[b.v.durum].sira) || ((a.v.pct === null ? 101 : a.v.pct) - (b.v.pct === null ? 101 : b.v.pct)) || (a.ki - b.ki));
+    }
+    const rozet = (txt, p, tamam) => `<span style="display:inline-block;margin:3px 4px 0 0;padding:3px 9px;border-radius:12px;font-size:0.7rem;font-weight:800;background:${tamam ? 'rgba(22,163,74,0.14)' : 'rgba(0,0,0,0.06)'};color:${tvTkRenkOf(p)};">${tamam ? '✓ ' : ''}${txt} ${tvTkPctYaz(p)}</span>`;
+    const satirlar = liste.map(({ ki, v, vAll }) => {
+      const rz = v.sev.filter(x => kesim ? x.fc > 0 : x.c > 0).map(x => rozet(x.ad, kesim ? tvTkPct(x.fd, x.fy, x.fc) : tvTkPct(x.d, x.y, x.c), !kesim && x.tamam)).join('');
+      const vgR = v.vg.length ? (() => { const a = kesim ? v.vg.filter(t => t.ts >= kesim) : v.vg; if (!a.length) return ''; const dd = a.reduce((m, t) => m + t.d, 0), yy = a.reduce((m, t) => m + t.y, 0), nn = a.reduce((m, t) => m + t.d + t.y + t.b, 0); return `<span style="display:inline-block;margin:3px 4px 0 0;padding:3px 9px;border-radius:12px;font-size:0.7rem;font-weight:800;background:rgba(2,132,199,0.12);color:${tvTkRenkOf(tvTkPct(dd, yy, nn))};">Veri Girişi ${a.length} test ${tvTkPctYaz(tvTkPct(dd, yy, nn))}</span>`; })() : '';
+      const no = ki < d.kazanimlar.length && !/^\d+\.\d+\.\d+/.test(v.konuAd) ? String(ki + 1).padStart(2, '0') + '. ' : '';
+      return `<div class="panel-list-item" style="cursor:pointer;${vAll.durum === 'baslamadi' && !kesim ? 'opacity:0.75;' : ''}" onclick="tvTkKonu(null,${ki})"><div style="flex:1;min-width:0;">
+        <div class="pname">${no}${v.konuAd}${vAll.bitti ? ' ✅' : ''}</div>
+        <div style="margin-top:4px;">${tvTkDurumChip(vAll.durum)}${vAll.son ? `<span class="pmeta" style="margin-left:6px;">son: ${tvTkTarih(vAll.son)}</span>` : ''}</div>
+        <div>${rz}${vgR}</div></div>
+        <div style="text-align:right;"><div style="font-weight:900;color:${tvTkRenkOf(kesim ? v.fpct : v.pct)};">${tvTkPctYaz(kesim ? v.fpct : v.pct)}</div><div class="pmeta">${kesim ? v.fN : v.N} soru</div></div></div>`;
+    }).join('');
+    const sirala = kesim ? '' : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">` + [['sira', 'Müfredat sırası'], ['oncelik', 'Önce sorunlular']].map(([k, ad]) => {
+      const a = tvTk.sirala === k;
+      return `<button type="button" onclick="tvTkSirala('${k}')" style="padding:6px 12px;border-radius:16px;font-size:0.74rem;font-weight:800;cursor:pointer;font-family:inherit;border:1px solid ${a ? '#0f766e' : 'var(--border)'};background:${a ? '#0f766e' : 'var(--surface2)'};color:${a ? '#fff' : 'var(--text2)'};">${ad}</button>`;
+    }).join('') + `</div>`;
+    return baslik('🏁 ' + d.sinav + ' ' + d.ad, true) + tvTkSureSecici() + sirala
+      + '<div class="pmeta" style="margin-bottom:10px;">' + (kesim ? 'Seçili dönemde çalışılan konular (son çalışan en üstte). ' : '✓ = o seviyedeki tüm sorular çözüldü. ') + 'Konuya dokununca testlerin ayrıntısı açılır.</div>'
+      + (satirlar || '<div class="pmeta">Bu dönemde bu derste çalışma yok.</div>');
+  }
+
+  // ── 3) KONU AYRINTISI ──
+  const ki = tvTk.ki;
+  if (ki < 0 || ki >= konular.length) { tvTk.ki = null; return renderTamamlananKonular(o); }
+  const v = tvTkKonuVeri(s, d, ki, 0);
+  const satir = (ad, durum, dd, yy, bb, ts, sv) => {
+    const n = dd + yy + bb, net = dd - yy / 4, p = tvTkPct(dd, yy, n);
+    return `<tr style="border-top:1px solid var(--border);"><td style="padding:8px 6px;text-align:left;"><div style="font-weight:700;">${ad}</div><div class="pmeta">${durum}${ts ? ' · ' + tvTkTarih(ts) : ''}</div></td>
+      <td style="padding:8px 5px;">${dd}</td><td style="padding:8px 5px;">${yy}</td><td style="padding:8px 5px;">${bb}</td><td style="padding:8px 5px;">${net.toFixed(1)}</td><td style="padding:8px 5px;font-weight:800;color:${tvTkRenkOf(p)};">${tvTkPctYaz(p)}</td>
+      <td style="padding:8px 0 8px 4px;">${sv ? `<button class="btn-primary" style="padding:5px 9px;font-size:0.7rem;background:#0f766e;" onclick="tvTkSorular('${o.id}','${d.key}',${ki},'${sv}')">Sorular</button>` : ''}</td></tr>`;
+  };
+  let rows = '';
+  v.sev.forEach(e => {
+    if (e.c === 0) { rows += `<tr style="border-top:1px solid var(--border);color:var(--text3);"><td style="padding:8px 6px;text-align:left;"><div style="font-weight:700;">${e.ik} ${e.ad} (Soru Bankası)</div><div class="pmeta">Yapılmadı · ${e.top} soru</div></td><td colspan="6">—</td></tr>`; return; }
+    rows += satir(e.ik + ' ' + e.ad + ' (Soru Bankası)', e.tamam ? '✅ Tamamlandı · ' + e.top + ' soru' : '⏳ Devam ediyor · ' + e.c + '/' + e.top, e.d, e.y, 0, e.ts, e.sv);
+  });
+  v.vg.forEach(t => { rows += satir('Test ' + t.t + ' (Veri Girişi)', 'Öğrencinin girdiği sonuç', t.d, t.y, t.b, t.ts, null); });
+  return baslik('🏁 ' + v.konuAd, true) + `
+    <div class="pmeta" style="margin-bottom:8px;">${d.sinav} ${d.ad}${v.bitti ? ' · ✅ Öğrenci "Konu Tamamlandı" işaretledi' : ''}</div>
+    <div style="margin-bottom:10px;">${tvTkDurumChip(v.durum)}${v.son ? `<span class="pmeta" style="margin-left:8px;">Son çalışma: ${tvTkTarih(v.son)}</span>` : ''}</div>
+    <div style="background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:12px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div><div class="pmeta">Konu genel başarısı</div><div style="font-size:1.4rem;font-weight:900;color:${tvTkRenkOf(v.pct)};">${tvTkPctYaz(v.pct)}</div></div>
+      <div class="pmeta">${v.N} soru · ✅ ${v.D} · ❌ ${v.Y}${v.B ? ' · ⬜ ' + v.B : ''}</div>
+      <button class="btn-primary" style="background:#0f766e;" onclick="tvTkSorular('${o.id}','${d.key}',${ki},null)">🧾 Sorular</button>
+    </div>
+    <div style="background:var(--surface2);border:1px solid var(--border);border-radius:14px;padding:6px 10px;overflow-x:auto;">
+      <table style="width:100%;border-collapse:collapse;font-size:0.8rem;text-align:center;">
+        <tr style="color:var(--text3);font-size:0.7rem;"><th style="text-align:left;padding:6px;">Test</th><th>D</th><th>Y</th><th>B</th><th>Net</th><th>Başarı</th><th></th></tr>
+        ${rows || '<tr><td colspan="7" class="pmeta" style="padding:12px;">Bu konuda henüz test yapılmadı.</td></tr>'}
+      </table>
+    </div>
+    <div class="pmeta" style="margin-top:8px;">Başarı = net ÷ çözülen soru (net = doğru − yanlış/4). Soru Bankası'nda yalnızca cevaplanan sorular sayılır. Durum: ≥5 soru çözülüp başarı %50'nin altındaysa "Tekrar gerekli".</div>`;
+}
+
 
 function getUsers() {
   if (cloud.on) return cloud.users;
@@ -1697,6 +1927,7 @@ function renderTeacherView() {
       <button class="btn-primary" style="flex:1;min-width:140px;background:var(--blue);${tv.sub==='program'?'':'opacity:0.75;'}" onclick="tvGo('student','${o.id}','program')">📅 Ders Programı Hazırla</button>
       <button class="btn-primary" style="flex:1;min-width:140px;background:var(--accent2);${tv.sub==='analiz'?'':'opacity:0.75;'}" onclick="tvGo('student','${o.id}','analiz')">📊 Öğrenci Analiz</button>
       <button class="btn-primary" style="flex:1;min-width:140px;background:#0f766e;${tv.sub==='cozulen'?'':'opacity:0.75;'}" onclick="tvCsAc('${o.id}')">🧾 Çözülen Sorular</button>
+      <button class="btn-primary" style="flex:1;min-width:140px;background:#b45309;${tv.sub==='tamamlanan'?'':'opacity:0.75;'}" onclick="tvTkAc('${o.id}')">🏁 Tamamlanan Konular</button>
       <button class="btn-primary" style="flex:1;min-width:140px;background:linear-gradient(135deg,#8a6a2f,#d4af5a);" onclick="tvOgrenciVeriGirisiAc('${o.id}')">✏️ Veri Girişi Düzenle</button>
       <button class="btn-primary" style="flex:1;min-width:140px;background:${ogrenciAyariGetir(o.id,'appAcik') ? '#0284c7' : '#7f1d1d'};${tv.sub==='appAyar'?'':'opacity:0.75;'}position:relative;" onclick="tvGo('student','${o.id}','appAyar')">
         🔐 App Open/Close <span style="background:${ogrenciAyariGetir(o.id,'appAcik') ? 'var(--green)' : 'var(--red)'};color:#fff;border-radius:10px;padding:1px 7px;font-size:0.68rem;margin-left:6px;">${ogrenciAyariGetir(o.id,'appAcik') ? 'ON' : 'OFF'}</span>
@@ -1710,6 +1941,7 @@ function renderTeacherView() {
   if (tv.sub === 'program') return head + renderProgram(o);
   if (tv.sub === 'analiz')  return head + renderAnaliz(o);
   if (tv.sub === 'cozulen') return head + renderCozulenSorular(o);
+  if (tv.sub === 'tamamlanan') return head + renderTamamlananKonular(o);
   if (tv.sub === 'appAyar') return head + `
     <h3 style="font-size:1rem;margin-bottom:8px;">🔐 App Open/Close — ${o.name}</h3>
     <p class="pmeta" style="margin-bottom:18px;">Açık (ON) olduğunda bu öğrenci ve ona bağlı veli hesabı sisteme giriş yapabilir. Kapalı (OFF) olduğunda sadece bu öğrencinin ve velisinin girişi engellenir; diğer öğrenciler etkilenmez.</p>
@@ -2124,6 +2356,7 @@ function tvCsDeneme(k) { tvCs.deneme = k; tvCs.filtre = 'hepsi'; tvCs.limit = 20
 function tvCsFiltre(f) { tvCs.filtre = f; tvCs.limit = 20; renderRolePanel(); }
 function tvCsDaha() { tvCs.limit += 20; renderRolePanel(); }
 function tvCsGeri() {
+  if (tvCs.from === 'tk') { const sid = tv.studentId; tvCs = { kaynak: null, sinav: null, ders: null, deneme: null, filtre: 'hepsi', limit: 20 }; tvGo('student', sid, 'tamamlanan'); return; }
   if (tvCs.kaynak === 'sb') {
     if (tvCs.ders) tvCs.ders = null; else if (tvCs.sinav) tvCs.sinav = null; else tvCs.kaynak = null;
   } else if (tvCs.kaynak === 'deneme') {
@@ -2238,7 +2471,8 @@ function renderCozulenSorular(o) {
     }
     // soru listesi
     const b = dersBilgi(tvCs.ders);
-    const liste = hepsi.filter(x => x.q.ders === tvCs.ders).sort((x, y) => (y.ts || 0) - (x.ts || 0));
+    const liste = hepsi.filter(x => x.q.ders === tvCs.ders && (!tvCs.konu || x.q.konu === tvCs.konu) && (!tvCs.sv || x.q.seviye === tvCs.sv)).sort((x, y) => (y.ts || 0) - (x.ts || 0));
+    if (tvCs.konu) { const svAd = (SB_SEVIYELER.find(z => z[0] === tvCs.sv) || [])[2]; return baslik('🧾 ' + tvCs.konu + (svAd ? ' — ' + svAd : '') + ' — Çözülen Sorular', true) + '<div class="pmeta" style="margin-bottom:10px;">En son çözülen en üstte.</div>' + (liste.length ? tvCsKartListesi(liste, false) : '<div class="pmeta">Bu konuda çözülen soru yok.</div>'); }
     return baslik('📝 ' + b.sinav + ' ' + b.ad + ' — Çözülen Sorular', true) +
       '<div class="pmeta" style="margin-bottom:10px;">En son çözülen en üstte.</div>' + tvCsKartListesi(liste, false);
   }
