@@ -877,6 +877,289 @@ function renderTamamlananKonular(o) {
     <div class="pmeta" style="margin-top:8px;">Başarı = net ÷ çözülen soru (net = doğru − yanlış/4). Soru Bankası'nda yalnızca cevaplanan sorular sayılır. Durum: ≥5 soru çözülüp başarı %50'nin altındaysa "Tekrar gerekli".</div>`;
 }
 
+// ============================================================
+//  🗓️ SONRAKİ HAFTA PLANI (v79) — yalnızca rehber öğretmen
+//  programs/{öğrenci} belgesi: days (AKTİF program) + meta + next (bekleyen plan) + arsiv (son 4 pasif program)
+//  Öğrenci ekranı yalnızca `days` alanını okur → öğrenci hep aktif programı görür.
+//  Aktif etme YALNIZCA elle yapılır.
+// ============================================================
+let plnSecim = null;
+const PLN_AY = ['Ocak','Şubat','Mart','Nisan','Mayıs','Haziran','Temmuz','Ağustos','Eylül','Ekim','Kasım','Aralık'];
+const PLN_GUN = ['Pzt','Sal','Çar','Per','Cum','Cmt','Paz'];
+function plnEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function plnKopya(o) { return JSON.parse(JSON.stringify(o)); }
+function plnGecerli(p) { return !!(p && Array.isArray(p.days) && p.days.length === 7); }
+function plnBos() { return { days: Array.from({ length: 7 }, () => ({ items: [] })) }; }
+// Belgenin ham hali (next/arsiv/meta dahil) — dpGetOwn bunları güvenilir vermediği için doğrudan okunur
+function plnOku(id) {
+  if (cloud.on && cloud.programs && cloud.programs[id]) return cloud.programs[id];
+  try {
+    const p = JSON.parse(vgGetItem(dpOwnKey(id)) || 'null');
+    if (p && typeof p === 'object') return p;
+  } catch (e) {}
+  return null;
+}
+function plnDoluSay(days) {
+  let n = 0;
+  (days || []).forEach(d => ((d && d.items) || []).forEach(it => {
+    if (it && ((it.tip === 'yazi' && it.metin && String(it.metin).trim()) || (it.tip === 'video' && it.video) || (it.tip === 'link' && (it.url || it.link)))) n++;
+  }));
+  return n;
+}
+function plnTiksiz(days) {
+  const c = plnKopya(days);
+  c.forEach(d => (d.items || []).forEach(it => { if (it) delete it.tamam; }));
+  return c;
+}
+function plnPazartesi(iso) {
+  let d;
+  if (iso) { const p = iso.split('-'); d = new Date(+p[0], +p[1] - 1, +p[2]); }
+  else { d = new Date(); d.setDate(d.getDate() + ((8 - d.getDay()) % 7 || 7)); }
+  return d;
+}
+function plnIso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function plnAdUret(iso) {
+  if (!iso) return 'Sonraki Hafta Planı';
+  const a = plnPazartesi(iso); if (isNaN(a)) return 'Sonraki Hafta Planı';
+  const b = new Date(a.getTime()); b.setDate(b.getDate() + 6);
+  if (a.getMonth() === b.getMonth()) return a.getDate() + '–' + b.getDate() + ' ' + PLN_AY[a.getMonth()] + ' Planı';
+  return a.getDate() + ' ' + PLN_AY[a.getMonth()] + ' – ' + b.getDate() + ' ' + PLN_AY[b.getMonth()] + ' Planı';
+}
+function plnTarihYaz(ts) {
+  if (!ts) return '';
+  const d = new Date(ts); if (isNaN(d)) return '';
+  return d.getDate() + ' ' + PLN_AY[d.getMonth()];
+}
+// Yazma: yalnızca verilen alanlar buluta (merge) gider; bekleyen yazma varsa onunla birleştirilir; hemen gönderilir
+function plnYaz(id, patch) {
+  plnSarmala();
+  const ham = plnOku(id);
+  const cur = ham ? plnKopya(ham) : {};
+  const bulutGecerli = !!(cloud.on && cloud.programs && plnGecerli(cloud.programs[id]));
+  if (!plnGecerli(cur)) cur.days = plnBos().days;
+  const w = {};
+  Object.keys(patch).forEach(k => {
+    w[k] = patch[k];
+    if (patch[k] === null || patch[k] === undefined) delete cur[k]; else cur[k] = patch[k];
+  });
+  if (cloud.on && !bulutGecerli && w.days === undefined) w.days = cur.days;
+  try { vgSetItem(dpOwnKey(id), JSON.stringify(cur)); } catch (e) {}
+  if (cloud.on) {
+    cloud.programs[id] = cur;
+    const k = 'programs/' + id;
+    const bek = cloudPendingWrites[k];
+    const data = bek ? Object.assign({}, bek.data, w) : w;
+    cloudSaveDocDebounced('programs', id, data);
+    try { cloudFlushOne(k); } catch (e) {}
+  }
+}
+// Öğrenci/öğretmenin normal program kayıtları (tik, Kaydet, Sil...) bekleyen planı ve arşivi ASLA ezmesin:
+// bu alanlar buluta hiç gönderilmez (merge:true buluttakini korur), hafızada ise mevcut hâli korunur.
+function plnSarmala() {
+  if (window.__plnWrap || typeof dpSaveOwn !== 'function') return;
+  window.__plnWrap = 1;
+  dpSaveOwn = function (id, p) {
+    const cur = plnOku(id) || {};
+    const q = plnKopya(p);
+    ['next', 'arsiv', 'meta'].forEach(k => { if (cur[k] !== undefined && cur[k] !== null) q[k] = cur[k]; else delete q[k]; });
+    try { vgSetItem(dpOwnKey(id), JSON.stringify(q)); } catch (e) {}
+    if (cloud.on) {
+      cloud.programs[id] = q;
+      const w = plnKopya(p);
+      delete w.next; delete w.arsiv; delete w.meta;
+      cloudSaveDocDebounced('programs', id, w);
+    }
+  };
+}
+const _enterApp_pln = enterApp;
+enterApp = async function () {
+  plnSarmala();
+  return await _enterApp_pln.apply(this, arguments);
+};
+
+// ---------- Düzenleme ekranı (mevcut Program Oluştur ekranı yeniden kullanılır) ----------
+const _tvDpKaydet_pln = tvDpKaydet;
+tvDpKaydet = function () {
+  if (tvDp.hedef !== 'sonraki') return _tvDpKaydet_pln.apply(this, arguments);
+  const id = tvDp.studentId; if (!id) return;
+  const ad = (tvDp.ad || '').trim() || plnAdUret(tvDp.baslangic);
+  plnYaz(id, { next: { days: plnKopya(tvDp.draft.days), ad: ad, baslangic: tvDp.baslangic || '', ts: Date.now() } });
+  tvDp = { on: false, draft: null, backup: null, studentId: null };
+  tvDpVideoSecici = null;
+  tvDpRerender();
+  prgMsgGoster(id, '💾 Sonraki hafta planı kaydedildi. Henüz aktif değil — hazır olunca "Aktif Et"e bas.');
+};
+['tvDpSil', 'tvDpGeriAl', 'tvDpTikleriSil'].forEach(function (ad) {
+  const orj = window[ad];
+  if (typeof orj !== 'function') return;
+  window[ad] = function () {
+    if (tvDp && tvDp.hedef === 'sonraki') return; // bekleyen plan düzenlenirken aktif programa dokunulmaz
+    return orj.apply(this, arguments);
+  };
+});
+const _tvDpRenderOlustur_pln = tvDpRenderOlusturEkrani;
+tvDpRenderOlusturEkrani = function (o) {
+  const h = _tvDpRenderOlustur_pln.apply(this, arguments);
+  if (!tvDp || tvDp.hedef !== 'sonraki') return h;
+  const eski = '📅 ' + o.name + ' — Programı Oluştur</h3>';
+  if (h.indexOf(eski) < 0) return h; // video/link seçici ekranları aynen kalır
+  let r = h.replace(eski,
+    '🗓️ ' + o.name + ' — Sonraki Hafta Planı</h3>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px;">' +
+    '<input type="text" value="' + plnEsc(tvDp.ad || '') + '" placeholder="Plan adı (boşsa tarihten oluşur)" oninput="tvDp.ad=this.value" style="flex:2;min-width:170px;padding:9px;border:1px solid var(--border);border-radius:8px;font-size:0.82rem;background:var(--surface);color:var(--text);font-family:inherit;">' +
+    '<label style="flex:1;min-width:150px;font-size:0.72rem;color:var(--text2);display:flex;flex-direction:column;gap:2px;">Hafta başlangıcı (Pazartesi)' +
+    '<input type="date" value="' + plnEsc(tvDp.baslangic || '') + '" onchange="tvDp.baslangic=this.value" style="padding:8px;border:1px solid var(--border);border-radius:8px;font-size:0.82rem;background:var(--surface);color:var(--text);font-family:inherit;"></label></div>' +
+    '<div style="background:#fef9c3;border:1px solid #facc15;color:#713f12;border-radius:10px;padding:8px 10px;font-size:0.76rem;margin-bottom:10px;">🟡 Bu bir <b>bekleyen plan</b>dır — öğrenci ekranında görünmez. Kaydettikten sonra hazır olduğunda "✅ Aktif Et" ile yayına alırsın.</div>');
+  r = r.replace(/<button[^>]*onclick="tvDpSil\(\)"[^>]*>[\s\S]*?<\/button>/, '')
+       .replace(/<button[^>]*onclick="tvDpGeriAl\(\)"[^>]*>[\s\S]*?<\/button>/, '')
+       .replace(/<button[^>]*onclick="tvDpTikleriSil\(\)"[^>]*>[\s\S]*?<\/button>/, '');
+  return r;
+};
+
+// ---------- Başlat / Düzenle / Sil / Aktif Et / Geri Yükle ----------
+function plnSonrakiTikla(id) {
+  const d = plnOku(id);
+  if (d && plnGecerli(d.next)) { plnDuzenle(id); return; }
+  plnSecim = id;
+  tvDpRerender();
+}
+function plnSecimIptal() { plnSecim = null; tvDpRerender(); }
+async function plnSonrakiBaslat(id, mod) {
+  plnSarmala();
+  try { await dpBuluttanTazele(id); } catch (e) {}
+  let days = plnBos().days;
+  if (mod === 'kopya') { days = plnTiksiz(dpGetOwn(id).days); }
+  const bas = plnIso(plnPazartesi(null));
+  tvDp = { on: true, draft: { days: days }, backup: null, studentId: id, mesaj: '', hedef: 'sonraki', ad: '', baslangic: bas };
+  tvDpVideoSecici = null;
+  plnSecim = null;
+  tvDpRerender();
+}
+async function plnDuzenle(id) {
+  plnSarmala();
+  try { await dpBuluttanTazele(id); } catch (e) {}
+  const d = plnOku(id);
+  if (!d || !plnGecerli(d.next)) { tvDpRerender(); return; }
+  tvDp = { on: true, draft: { days: plnKopya(d.next.days) }, backup: null, studentId: id, mesaj: '', hedef: 'sonraki', ad: d.next.ad || '', baslangic: d.next.baslangic || '' };
+  tvDpVideoSecici = null;
+  plnSecim = null;
+  tvDpRerender();
+}
+function plnSil(id) {
+  appConfirm('🗑️ Bekleyen planı sil', 'Hazırladığın sonraki hafta planı silinecek. Aktif program etkilenmez. Emin misin?', 'Evet, Sil', function () {
+    plnYaz(id, { next: null });
+    tvDpRerender();
+    prgMsgGoster(id, '🗑️ Bekleyen plan silindi.');
+  });
+}
+function plnAktifEt(id) {
+  const d = plnOku(id);
+  if (!d || !plnGecerli(d.next)) return;
+  appConfirm('✅ Planı aktif et', '"' + plnEsc(d.next.ad || 'Sonraki Hafta Planı') + '" öğrencinin aktif programı olacak. Şu anki program pasife alınır ("Önceki programlar"da saklanır) ve öğrenci artık yalnızca yeni programı görür. Devam edilsin mi?', 'Evet, Aktif Et', function () { plnAktifYap(id); });
+}
+async function plnAktifYap(id) {
+  plnSarmala();
+  try { await dpBuluttanTazele(id); } catch (e) {}
+  const d = plnOku(id);
+  if (!d || !plnGecerli(d.next)) return;
+  const n = d.next;
+  const ars = Array.isArray(d.arsiv) ? plnKopya(d.arsiv) : [];
+  if (plnGecerli(d) && plnDoluSay(d.days) > 0) {
+    ars.unshift({ days: plnKopya(d.days), meta: d.meta ? plnKopya(d.meta) : { ad: 'Önceki program' }, pasifTs: Date.now() });
+  }
+  plnYaz(id, {
+    days: plnTiksiz(n.days),
+    meta: { ad: n.ad || plnAdUret(n.baslangic), baslangic: n.baslangic || '', aktifTs: Date.now() },
+    next: null,
+    arsiv: ars.slice(0, 4)
+  });
+  tvDpRerender();
+  prgMsgGoster(id, '✅ Plan aktif edildi. Öğrenci artık bu programı görüyor. İstersen 🔔 Bildirim Gönder\'e basabilirsin.');
+}
+function plnGeriYukle(id, i) {
+  const d = plnOku(id);
+  const a = d && Array.isArray(d.arsiv) ? d.arsiv[i] : null;
+  if (!a || !plnGecerli(a)) return;
+  appConfirm('↩️ Eski programı geri yükle', '"' + plnEsc((a.meta && a.meta.ad) || 'Önceki program') + '" yeniden aktif program olacak. Şu anki program pasife alınır. Devam edilsin mi?', 'Evet, Geri Yükle', async function () {
+    plnSarmala();
+    try { await dpBuluttanTazele(id); } catch (e) {}
+    const c = plnOku(id) || {};
+    const ars = Array.isArray(c.arsiv) ? plnKopya(c.arsiv) : [];
+    const sec = ars.splice(i, 1)[0];
+    if (!sec) return;
+    if (plnGecerli(c) && plnDoluSay(c.days) > 0) {
+      ars.unshift({ days: plnKopya(c.days), meta: c.meta ? plnKopya(c.meta) : { ad: 'Önceki program' }, pasifTs: Date.now() });
+    }
+    plnYaz(id, {
+      days: plnKopya(sec.days),
+      meta: { ad: (sec.meta && sec.meta.ad) || 'Önceki program', baslangic: (sec.meta && sec.meta.baslangic) || '', aktifTs: Date.now() },
+      arsiv: ars.slice(0, 4)
+    });
+    tvDpRerender();
+    prgMsgGoster(id, '↩️ Eski program yeniden aktif edildi.');
+  });
+}
+
+// ---------- Ders Programı ekranına ek bölüm ----------
+function plnOzet(days) {
+  return (days || []).map((d, i) => {
+    const n = plnDoluSay([d]);
+    return '<span style="display:inline-block;margin:2px 6px 2px 0;font-size:0.72rem;' + (n ? 'font-weight:700;' : 'opacity:0.55;') + '">' + PLN_GUN[i] + ' ' + n + '</span>';
+  }).join('');
+}
+function plnBolum(o) {
+  const id = o.id;
+  const d = plnOku(id) || {};
+  const var_ = plnGecerli(d.next);
+  let h = '<div style="margin-bottom:12px;">';
+  h += '<button class="btn-primary" style="width:100%;background:#b45309;" onclick="plnSonrakiTikla(\'' + id + '\')">🗓️ Sonraki Hafta Planı' + (var_ ? ' — Düzenle' : '') + '</button>';
+  if (plnSecim === id && !var_) {
+    h += '<div style="margin-top:8px;border:1px solid var(--border);background:var(--surface2);border-radius:12px;padding:10px;">' +
+      '<div style="font-size:0.82rem;font-weight:700;margin-bottom:8px;">Sonraki hafta planına nasıl başlansın?</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button class="btn-primary" style="flex:1;min-width:130px;" onclick="plnSonrakiBaslat(\'' + id + '\',\'bos\')">📄 Boş başla</button>' +
+      '<button class="btn-primary" style="flex:1;min-width:130px;background:var(--accent2);" onclick="plnSonrakiBaslat(\'' + id + '\',\'kopya\')">📋 Bu haftayı kopyala</button>' +
+      '<button class="btn-link" onclick="plnSecimIptal()">Vazgeç</button></div></div>';
+  }
+  if (var_) {
+    const n = d.next;
+    h += '<div style="margin-top:8px;border:1px solid #facc15;background:#fef9c3;color:#713f12;border-radius:12px;padding:10px;">' +
+      '<div style="font-size:0.7rem;font-weight:800;letter-spacing:0.03em;">🟡 BEKLEYEN PLAN (öğrenci görmüyor)</div>' +
+      '<div style="font-size:0.9rem;font-weight:800;margin:2px 0;">' + plnEsc(n.ad || 'Sonraki Hafta Planı') + '</div>' +
+      '<div style="font-size:0.72rem;margin-bottom:4px;">' + plnDoluSay(n.days) + ' kutucuk' + (n.ts ? ' · son kayıt ' + plnTarihYaz(n.ts) : '') + '</div>' +
+      '<div style="margin-bottom:8px;">' + plnOzet(n.days) + '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button class="btn-primary" style="flex:2;min-width:130px;background:var(--green);" onclick="plnAktifEt(\'' + id + '\')">✅ Aktif Et</button>' +
+      '<button class="btn-primary" style="flex:1;min-width:90px;" onclick="plnDuzenle(\'' + id + '\')">✏️ Düzenle</button>' +
+      '<button class="btn-primary" style="flex:1;min-width:90px;background:var(--red);" onclick="plnSil(\'' + id + '\')">🗑️ Sil</button>' +
+      '</div></div>';
+  }
+  const ars = Array.isArray(d.arsiv) ? d.arsiv.filter(plnGecerli) : [];
+  if (ars.length) {
+    h += '<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:0.8rem;font-weight:700;">📁 Önceki programlar (' + ars.length + ')</summary>';
+    ars.forEach((a, i) => {
+      h += '<div style="display:flex;align-items:center;gap:8px;border:1px solid var(--border);background:var(--surface2);border-radius:10px;padding:8px;margin-top:6px;">' +
+        '<div style="flex:1;min-width:0;"><div style="font-size:0.8rem;font-weight:700;">' + plnEsc((a.meta && a.meta.ad) || 'Önceki program') + '</div>' +
+        '<div class="pmeta">' + plnDoluSay(a.days) + ' kutucuk' + (a.pasifTs ? ' · pasife alındı ' + plnTarihYaz(a.pasifTs) : '') + '</div></div>' +
+        '<button class="btn-primary" style="font-size:0.72rem;padding:6px 10px;background:var(--accent2);" onclick="plnGeriYukle(\'' + id + '\',' + i + ')">↩️ Geri Yükle</button></div>';
+    });
+    h += '</details>';
+  }
+  const m = d.meta;
+  h += '<div style="margin-top:8px;font-size:0.76rem;font-weight:800;color:#166534;">🟢 AKTİF PROGRAM' + (m && m.ad ? ' — ' + plnEsc(m.ad) : '') + (m && m.aktifTs ? ' <span style="font-weight:500;">(' + plnTarihYaz(m.aktifTs) + ' tarihinde aktif edildi)</span>' : '') + ' <span style="font-weight:500;">· öğrenci bunu görüyor</span></div>';
+  h += '</div>';
+  return h;
+}
+const _renderProgram_pln = renderProgram;
+renderProgram = function (o) {
+  plnSarmala();
+  const h = _renderProgram_pln.apply(this, arguments);
+  if (tvDp.on && tvDp.studentId === o.id) return h;
+  const kes = '<div id="prgMsg_' + o.id + '"';
+  if (h.indexOf(kes) < 0) return h;
+  return h.replace(kes, plnBolum(o) + kes);
+};
+
 
 function getUsers() {
   if (cloud.on) return cloud.users;
