@@ -1144,6 +1144,65 @@ renderProgram = function (o) {
   return h.replace(kes, plnBolum(o) + kes);
 };
 
+// ============================================================
+//  🎬 VİDEO SEÇİCİ — KONU LİSTESİ (v80)
+//  Ders seçilince önce müfredat sırasıyla BÜTÜN konular listelenir (numaralı, video sayısıyla);
+//  bir konuya dokununca yalnızca o konunun videoları açılır. (Eskiden tüm konuların videoları alt alta diziliyordu.)
+//  vsIcerik app-veri.js / mantik.js içinde (sonradan yüklenir) → giriş sırasında bir kez sarmalanır.
+// ============================================================
+function vsKonuKurulum() {
+  if (window.__vsWrap || typeof vsIcerik !== 'function') return;
+  window.__vsWrap = 1;
+  const orj = vsIcerik;
+  vsIcerik = function (sec, fn) {
+    sec = sec || {};
+    if (sec.dersIdx === null || sec.dersIdx === undefined || !KV_DERSLER[sec.dersIdx]) return orj.apply(this, arguments);
+    const d = KV_DERSLER[sec.dersIdx];
+    const konular = kvKonular(d);
+    const konuFn = fn.konu || fn.ders.replace(/Ders$/, 'Konu');
+    const ki = sec.konuIdx;
+    // 4) Konu seçili: yalnızca o konunun videoları
+    if (ki !== null && ki !== undefined && konular[ki] !== undefined) {
+      const vids = kvGetVideos(d, ki);
+      const html = `<div style="font-size:0.74rem;color:#6b5636;margin-bottom:10px;">${d.ad} · ${ki + 1}. konu. Eklemek istediğin videoya dokun.</div>` +
+        (vids.length ? vids.map((v, vi) => `
+          <div onclick="${fn.sec}(${sec.dersIdx},${ki},${vi})" style="cursor:pointer;display:flex;align-items:center;gap:8px;background:#fff;border:1px solid rgba(150,110,40,0.3);border-radius:10px;padding:10px 10px;margin-bottom:6px;font-size:0.82rem;color:#3a2a15;">
+            <span>▶️</span><span style="flex:1;">${v.ad}</span><span style="color:#b8903f;">＋</span>
+          </div>`).join('') : '<div style="color:#6b5636;font-size:0.82rem;padding:10px;">Bu konuda henüz video yok.</div>');
+      return { baslik: '🎬 ' + konular[ki], html, geri: konuFn + '(null)' };
+    }
+    // 3) Ders seçili: bütün konular sırayla
+    let toplam = 0;
+    const satirlar = konular.map((k, i) => {
+      const n = kvGetVideos(d, i).length;
+      toplam += n;
+      return `
+        <div onclick="${n ? konuFn + '(' + i + ')' : ''}" style="cursor:${n ? 'pointer' : 'default'};opacity:${n ? 1 : 0.5};display:flex;align-items:center;gap:10px;background:rgba(255,252,244,0.95);border:1px solid rgba(150,110,40,0.35);border-radius:12px;padding:11px 12px;margin-bottom:8px;">
+          <span style="flex-shrink:0;min-width:26px;height:26px;padding:0 6px;border-radius:13px;background:linear-gradient(135deg,#d4af5a,#8a6a2f);color:#241c0e;font-size:0.74rem;font-weight:900;display:flex;align-items:center;justify-content:center;">${i + 1}</span>
+          <span style="flex:1;font-weight:800;font-size:0.84rem;color:#3a2a15;line-height:1.3;">${k}</span>
+          <span style="flex-shrink:0;font-size:0.68rem;color:#6b5636;">${n ? n + ' video' : 'Video yok'}</span>
+          ${n ? '<span style="flex-shrink:0;color:#b8903f;font-weight:900;">›</span>' : ''}
+        </div>`;
+    }).join('');
+    const html = toplam
+      ? `<div style="font-size:0.74rem;color:#6b5636;margin-bottom:10px;">Konular müfredat sırasıyla listelenir. Videolarını görmek için konuya dokun.</div>` + satirlar
+      : '<div style="color:#6b5636;font-size:0.82rem;padding:10px;">Bu derste henüz Konu Videoları\'nda eklenmiş video yok.</div>';
+    return { baslik: '🎬 ' + d.ad, html, geri: fn.ders + '(null)' };
+  };
+}
+function tvDpVsKonu(i) { if (!tvDpVideoSecici) return; tvDpVideoSecici.konuIdx = i; tvDpRerender(); try { window.scrollTo(0, 0); } catch (e) {} }
+function dpVsKonu(i) { if (!dpVideoSecici) return; dpVideoSecici.konuIdx = i; dpRerender(); try { window.scrollTo(0, 0); } catch (e) {} }
+['tvDpKutuEkleModu', 'dpKutuEkleModu'].forEach(function (ad) {
+  const orj = window[ad];
+  if (typeof orj !== 'function') return;
+  window[ad] = function () { vsKonuKurulum(); return orj.apply(this, arguments); };
+});
+const _enterApp_vs = enterApp;
+enterApp = async function () {
+  vsKonuKurulum();
+  return await _enterApp_vs.apply(this, arguments);
+};
+
 
 function getUsers() {
   if (cloud.on) return cloud.users;
@@ -5317,13 +5376,24 @@ function renderVeriGirisi(el) {
 const BRANS_TESTLER = [
   { key: 'tytTurkce',            ad: 'Tyt Türkçe' },
   { key: 'tytMatematik',         ad: 'Tyt Matematik' },
-  { key: 'tytFenBilimleri',      ad: 'Tyt Fen Bilimleri' },
+  { key: 'tytFizik',             ad: 'Tyt Fizik' },
+  { key: 'tytKimya',             ad: 'Tyt Kimya' },
+  { key: 'tytBiyoloji',          ad: 'Tyt Biyoloji' },
   { key: 'tytSosyalBilimler',    ad: 'Tyt Sosyal Bilimler' },
   { key: 'aytEdebiyatSosyal1',   ad: 'Ayt Edebiyat Sosyal Bilimler 1' },
   { key: 'aytMatematik',         ad: 'Ayt Matematik' },
   { key: 'aytFenBilimleri',      ad: 'Ayt Fen Bilimleri' },
-  { key: 'aytSosyalBilimler2',   ad: 'Ayt Sosyal Bilimler 2' }
+  { key: 'aytSosyalBilimler2',   ad: 'Ayt Sosyal Bilimler 2' },
+  { key: 'tytFenBilimleri',      ad: 'Tyt Fen Bilimleri (eski kayıtlar)', eski: true }
 ];
+// Eski "Tyt Fen Bilimleri" branş denemeleri silinmez: yalnızca içinde kayıt varsa liste sonunda görünür.
+function bransEskiFenVar() {
+  for (let t = 1; t <= 50; t++) {
+    try { const x = JSON.parse(vgGetItem('vgbd_tytFenBilimleri_0_' + t) || '{}'); if (x.d || x.y || x.b) return true; } catch (e) {}
+  }
+  return false;
+}
+BRANS_TESTLER.map = function (f, th) { return this.filter(x => !x.eski || bransEskiFenVar()).map(f, th); };
 
 function vgRenderBransTestler(dersKey, ki) {
   const TOPLAM_BD = 50;
