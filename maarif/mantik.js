@@ -1471,6 +1471,49 @@ function baHesaplaSoruDurum() {
 // 0 yanlış, 3 boş) yanlışlıkla %100 gösteriyordu. İki ekran arasında da tutarlılık
 // sağlanması için tek bir yerde (burada) hesaplanıp iki formülün asla birbirinden
 // sapmaması hedeflenir.
+// ── Soru Bankası'nda çözülen soruların konu bazlı D/Y özeti (Başarı Analizim > Derslerim) ──
+// Soru konu adı ile Veri Girişi konu (kazanım) adı bazı derslerde farklı yazılabiliyor
+// (ör. "3.5. Osmanlı..." ↔ "10.3.5. Osmanlı..."): önce birebir, sonra baştaki numara atılarak eşlenir.
+let _baKonuEsleCache = {};
+function baSbKonuAd(dersKey, konu, dersObj) {
+  const ck = dersKey + '|' + konu;
+  if (_baKonuEsleCache[ck] !== undefined) return _baKonuEsleCache[ck];
+  let bulunan = null;
+  const kaz = (dersObj && dersObj.kazanimlar) || [];
+  if (kaz.indexOf(konu) >= 0) bulunan = konu;
+  else {
+    const sade = x => String(x).replace(/^[\d.]+\s*/, '').replace(/\s+/g, ' ').trim();
+    const hedef = sade(konu);
+    for (let i = 0; i < kaz.length; i++) { if (sade(kaz[i]) === hedef) { bulunan = kaz[i]; break; } }
+    if (!bulunan && /^Ekosistemde Madde ve Enerji Ak/.test(hedef)) {
+      for (let i = 0; i < kaz.length; i++) { if (/Ekosistemdeki Madde ve Enerji Ak/.test(kaz[i])) { bulunan = kaz[i]; break; } }
+    }
+  }
+  _baKonuEsleCache[ck] = bulunan;
+  return bulunan;
+}
+// { konuAd: { d, y, sonTs } } — yalnızca bu öğrencinin cevapladığı sorular (state.sb.cevaplar)
+function baSbKonuIstat(dersObj) {
+  const out = {};
+  try {
+    const cev = (sbState && sbState.cevaplar) || {};
+    const ts = (sbState && sbState.cevapTs) || {};
+    if (!Object.keys(cev).length) return out;
+    for (let i = 0; i < SORULAR.length; i++) {
+      const q = SORULAR[i];
+      if (q.ders !== dersObj.key) continue;
+      const c = cev[q.id];
+      if (!c) continue;
+      const ad = baSbKonuAd(dersObj.key, q.konu, dersObj);
+      if (!ad) continue;
+      const o = out[ad] || (out[ad] = { d: 0, y: 0, sonTs: 0 });
+      if (c === q.dogru) o.d++; else o.y++;
+      if (ts[q.id] && ts[q.id] > o.sonTs) o.sonTs = ts[q.id];
+    }
+  } catch(e){}
+  return out;
+}
+
 function baZayifKonular(limit) {
   limit = limit || 3;
   const dersAnahtarlari = baSorumluDersAnahtarlari();
@@ -1479,6 +1522,7 @@ function baZayifKonular(limit) {
     const [sinav, dersKey] = giris.split('|');
     const dersObj = (VG_DERSLER[sinav] || []).find(d => d.key === dersKey);
     if (!dersObj) return;
+    const sbIst = baSbKonuIstat(dersObj);
     dersObj.kazanimlar.forEach((konuAd, ki) => {
       let d = 0, y = 0, b = 0;
       for (let t = 1; t <= vgKonuTestSayisi(dersKey, ki); t++) {
@@ -1487,6 +1531,7 @@ function baZayifKonular(limit) {
           d += (+s.d || 0); y += (+s.y || 0); b += (+s.b || 0);
         } catch(e){}
       }
+      if (sbIst[konuAd]) { d += sbIst[konuAd].d; y += sbIst[konuAd].y; }
       const toplamSoru = d + y + b;
       if (toplamSoru >= 5) {
         const net = d - y / 4;
@@ -1852,6 +1897,17 @@ function baRenderKonuGrafikEkrani(el) {
       noktalar.push({ etiket: 'T' + t, deger: pct, tarih });
     }
   }
+  // Soru Bankası'nda çözülenler tek bir nokta olarak eklenir
+  try {
+    const dObj = (VG_DERSLER[baDersState.sinav] || []).find(x => x.key === dersKey);
+    const ist = dObj ? baSbKonuIstat(dObj)[dObj.kazanimlar[ki]] : null;
+    if (ist && (ist.d + ist.y) > 0) {
+      const sbTop = ist.d + ist.y;
+      let tarih = '';
+      if (ist.sonTs) { const dt = new Date(ist.sonTs); if (!isNaN(dt)) tarih = String(dt.getDate()).padStart(2,'0') + '.' + String(dt.getMonth()+1).padStart(2,'0'); }
+      noktalar.push({ etiket: 'SB', deger: Math.round(((ist.d - ist.y / 4) / sbTop) * 100), tarih });
+    }
+  } catch(e){}
   el.innerHTML = `
   <div class="fade-up">
     <div style="display:flex;align-items:center;gap:10px;padding:16px 0 12px;">
@@ -1914,6 +1970,7 @@ function baRenderDersler(el) {
 
   if (baKonuGrafikState && baKonuGrafikState.dersKey === dersObj.key) { baRenderKonuGrafikEkrani(el); return; }
 
+  const sbIstat = baSbKonuIstat(dersObj);
   const satirlar = dersObj.kazanimlar.map((k, ki) => {
     let toplamD = 0, toplamY = 0, toplamB = 0;
     for (let t = 1; t <= vgKonuTestSayisi(dersObj.key, ki); t++) {
@@ -1922,6 +1979,8 @@ function baRenderDersler(el) {
         toplamD += +s.d || 0; toplamY += +s.y || 0; toplamB += +s.b || 0;
       } catch(e){}
     }
+    // Soru Bankası'nda (uygulama içinde) çözülen sorular da eklenir
+    if (sbIstat[k]) { toplamD += sbIstat[k].d; toplamY += sbIstat[k].y; }
     const toplamSoru = toplamD + toplamY + toplamB;
     const net = toplamD - toplamY / 4;
     const basariPct = toplamSoru > 0 ? Math.round((net / toplamSoru) * 100) : null;
