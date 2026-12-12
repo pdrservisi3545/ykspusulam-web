@@ -4,7 +4,7 @@ const KEY_EK = '';
 const SINAV_URL = { '2027': null, 'maarif': 'maarif/index.html' };
 const SINAV_BILGI = {
   '2027':   { ad: '2027 YKS',           kisa: '2027 YKS',  alt: 'Mevcut müfredat · TYT / AYT / YDT', ikon: '📘' },
-  'maarif': { ad: '2028 YKS · Maarif',  kisa: '2028 Maarif', alt: 'Yeni Maarif modeli · TYT güncel, AYT/YDT yakında', ikon: '🆕' }
+  'maarif': { ad: '2028 YKS · Maarif',  kisa: '2028 Maarif', alt: 'Yeni Maarif modeli · TYT / AYT / YDT', ikon: '🆕' }
 };
 // ============================================================
 //  VERİ YAPISI
@@ -266,9 +266,8 @@ function cloudInit() {
       // ve daha önce açılışı buna bağlamak başlangıç ekranında sonsuza
       // kadar takılı kalmaya yol açıyordu.
       try {
-        cloud.db.enablePersistence().catch(e => {
-          console.warn('Çevrimdışı kalıcılık açılamadı:', e && e.code);
-        });
+        /* v83: çevrimdışı kalıcılık (IndexedDB) KAPALI — eski tarayıcılarda 'INTERNAL ASSERTION FAILED' ile bozuluyordu.
+           Kayıtlar zaten cihazda (localStorage) tutuluyor; bulut yazma bkYaz() ile REST yedeğine sahip. */
       } catch(e) { console.warn('Çevrimdışı kalıcılık başlatılamadı:', e); }
     }
   } catch(e) { console.warn('Firebase başlatılamadı, yerel modda devam:', e); }
@@ -1218,6 +1217,266 @@ enterApp = async function () {
   vsKonuKurulum();
   return await _enterApp_vs.apply(this, arguments);
 };
+
+// ============================================================
+//  🛡️ PROGRAM VERİSİ KORUMASI (v82)
+//  Hata: öğrenci telefonu yavaş bağlantıda bir kutuyu işaretleyince güncel programı buluttan okuyamıyor,
+//  "eldeki (ESKİ) kopyayla devam et" diyerek ESKİ programı + tiki buluta geri yazıp öğretmenin yeni
+//  programının üzerine yazabiliyordu. Artık: güncel program okunamazsa HİÇBİR ŞEY YAZILMAZ.
+//  Ayrıca öğrencinin kendi "🛠️ Oluştur → Kaydet"i, öğretmen programı bu arada değiştirdiyse onu silmez.
+//  (dpItemTamamToggle/dpKaydet app-veri.js / mantik.js'te → girişte bir kez sarmalanır)
+// ============================================================
+function dpImza(p) {
+  try { return JSON.stringify(p.days.map(d => (d.items || []).map(it => [it && it.tip, it && it.metin, it && it.video, it && it.url]))); }
+  catch (e) { return ''; }
+}
+function dpTazeOku(uid) {
+  // Güncel programı buluttan okur. Okunamazsa (ağ/zaman aşımı/belge yok) null döner.
+  return Promise.race([
+    cloudLoadDoc('programs', uid),
+    new Promise(r => setTimeout(() => r('zaman'), 8000))
+  ]).then(t => (t && t !== 'zaman' && Array.isArray(t.days) && t.days.length === 7) ? t : null).catch(() => null);
+}
+function dpGuvenKurulum() {
+  if (window.__dpGuv || typeof dpItemTamamToggle !== 'function' || typeof dpKaydet !== 'function' || typeof dpOlustur !== 'function') return;
+  window.__dpGuv = 1;
+  dpItemTamamToggle = async function (di, idx) {
+    if (dpTikIslemde) return;
+    dpTikIslemde = true;
+    let yazildi = false;
+    try {
+      const uid = currentUser ? currentUser.id : '';
+      const o0 = dpGetOwn(uid);
+      const it0 = o0.days[di] && o0.days[di].items[idx];
+      const imza = it0 ? JSON.stringify([it0.tip, it0.metin, it0.video, it0.url]) : null;
+      if (cloud.on) {
+        try { if (cloudPendingWrites['programs/' + uid]) cloudFlushOne('programs/' + uid); } catch (e) {}
+        const taze = await dpTazeOku(uid);
+        if (!taze) {
+          appConfirm('⚠️ İşaret kaydedilemedi', 'Güncel programın okunamadı (bağlantı yavaş olabilir). Programın bozulmaması için işaret kaydedilmedi. İnternetini kontrol edip tekrar dene.', 'Tamam', function () {});
+          return;
+        }
+        cloud.programs[uid] = taze;
+      }
+      const own = dpGetOwn(uid);
+      const it = own.days[di] && own.days[di].items[idx];
+      if (it && JSON.stringify([it.tip, it.metin, it.video, it.url]) === imza) {
+        it.tamam = !it.tamam;
+        dpSaveOwn(uid, own);
+        yazildi = true;
+      }
+    } finally {
+      dpTikIslemde = false;
+    }
+    if (state.currentTab === 'dersProgramim') renderDersProgramim(document.getElementById('mainContent'));
+  };
+  const _dpOlustur0 = dpOlustur;
+  dpOlustur = function () {
+    _dpOlustur0.apply(this, arguments);
+    try { dpEditState.tabanImza = dpImza(dpGetOwn(dpOwnUserId())); } catch (e) {}
+  };
+  const _dpKaydet0 = dpKaydet;
+  dpKaydet = async function () {
+    const id = dpOwnUserId();
+    if (cloud.on && id) {
+      try { if (cloudPendingWrites['programs/' + id]) cloudFlushOne('programs/' + id); } catch (e) {}
+      const bilinen = cloud.programs[id] && Array.isArray(cloud.programs[id].days) && cloud.programs[id].days.length === 7;
+      const taze = await dpTazeOku(id);
+      if (!taze && bilinen) {
+        appConfirm('⚠️ Kaydedilemedi', 'Güncel program buluttan okunamadı (bağlantı yavaş olabilir). Mevcut programın üzerine yazılmaması için kaydedilmedi. Tekrar dene.', 'Tamam', function () {});
+        return;
+      }
+      if (taze && dpEditState.tabanImza !== undefined && dpImza(taze) !== dpEditState.tabanImza) {
+        cloud.programs[id] = taze;
+        dpEditState.on = false; dpEditState.draft = null; dpEditState.backup = null; dpVideoSecici = null;
+        appConfirm('⚠️ Program değişmiş', 'Sen düzenlerken programın başka yerden (rehber öğretmenin tarafından) güncellendi. Onu silmemek için değişikliğin kaydedilmedi; güncel program yüklendi.', 'Tamam', function () {});
+        dpRerender();
+        return;
+      }
+    }
+    return _dpKaydet0.apply(this, arguments);
+  };
+}
+const _enterApp_guv = enterApp;
+enterApp = async function () {
+  dpGuvenKurulum();
+  return await _enterApp_guv.apply(this, arguments);
+};
+// ============================================================
+//  ☁️ BULUT BAĞLANTI KORUMASI (v83)
+//  Sorun: eski tarayıcılarda (ör. Windows 7 + eski Yandex) Firestore'un kendi kütüphanesi
+//  "INTERNAL ASSERTION FAILED" hatasıyla bozuluyor; yazma/okuma ne başarılı ne hatalı döner,
+//  uygulama ise "kaydedildi" diyordu. Veri sadece o cihazda kalıyor, bulutta yoktu.
+//  Çözüm: (1) bozuk önbellek (IndexedDB) kapatıldı; (2) bir belge okuma/yazma 10-12 sn içinde
+//  tamamlanmazsa ya da hata verirse, aynı işlem Firestore REST API'siyle (kütüphaneden bağımsız)
+//  yapılır; (3) her iki yol da başarısızsa EKRANDA kırmızı uyarı çıkar ve 30 sn'de bir otomatik
+//  tekrar denenir. Normal tarayıcılarda hiçbir şey değişmez (kütüphane zaten hemen yanıt verir).
+// ============================================================
+function bkSeg(k) { return /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) ? k : '`' + String(k).replace(/\\/g, '\\\\').replace(/`/g, '\\`') + '`'; }
+function bkTv(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'string') return { stringValue: v };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(bkTv) } };
+  if (typeof v === 'object') {
+    const f = {};
+    Object.keys(v).forEach(function (k) { if (v[k] !== undefined) f[k] = bkTv(v[k]); });
+    return { mapValue: { fields: f } };
+  }
+  throw new Error('desteklenmeyen değer');
+}
+function bkFv(v) {
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return +v.integerValue;
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(bkFv);
+  if ('mapValue' in v) { const o = {}, f = v.mapValue.fields || {}; for (const k in f) o[k] = bkFv(f[k]); return o; }
+  return null;
+}
+function bkYollar(obj, onek, out) {
+  Object.keys(obj).forEach(function (k) {
+    const v = obj[k];
+    if (v === undefined) return;
+    const yol = onek ? onek + '.' + bkSeg(k) : bkSeg(k);
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) bkYollar(v, yol, out);
+    else out.push(yol);
+  });
+  return out;
+}
+function bkTemel() { return 'projects/' + FIREBASE_CONFIG.projectId + '/databases/(default)/documents'; }
+async function bkToken() {
+  const u = cloud.auth && cloud.auth.currentUser;
+  if (!u) throw new Error('oturum yok');
+  return await u.getIdToken();
+}
+async function bkRestGet(col, id) {
+  const tok = await bkToken();
+  const r = await fetch('https://firestore.googleapis.com/v1/' + bkTemel() + '/' + col + '/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 404) return { exists: false, id: id, data: function () { return undefined; }, get: function () { return undefined; } };
+  if (!r.ok) { const e = new Error('REST ' + r.status); if (r.status === 403) e.code = 'permission-denied'; throw e; }
+  const j = await r.json();
+  const d = bkFv({ mapValue: { fields: j.fields || {} } });
+  return { exists: true, id: id, data: function () { return JSON.parse(JSON.stringify(d)); }, get: function (f) { return d[f]; } };
+}
+async function bkRestSet(col, id, data, opts) {
+  const tok = await bkToken();
+  const temiz = JSON.parse(JSON.stringify(data));
+  const fields = bkTv(temiz).mapValue.fields;
+  const yaz = { update: { name: bkTemel() + '/' + col + '/' + id, fields: fields } };
+  if (opts && opts.merge) {
+    const yollar = bkYollar(temiz, '', []);
+    if (!yollar.length) return;
+    yaz.updateMask = { fieldPaths: yollar };
+  }
+  const r = await fetch('https://firestore.googleapis.com/v1/' + bkTemel() + ':commit', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writes: [yaz] })
+  });
+  if (!r.ok) { const e = new Error('REST ' + r.status); if (r.status === 403) e.code = 'permission-denied'; throw e; }
+}
+// ---- Kullanıcıya görünür durum ----
+const bkBekleyen = {};
+let bkTekrarZamani = null;
+function bkBanner(goster) {
+  try {
+    let b = document.getElementById('bkUyari');
+    if (!goster) { if (b) b.remove(); return; }
+    if (b || !document.body) return;
+    b = document.createElement('div'); b.id = 'bkUyari';
+    b.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#b91c1c;color:#fff;padding:10px 12px;border-radius:12px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3);text-align:center;';
+    b.textContent = '⚠️ Son değişiklikler buluta gönderilemedi. Veri bu cihazda duruyor. İnternetini kontrol et ve uygulamayı kapatma; otomatik tekrar denenecek.';
+    document.body.appendChild(b);
+  } catch (e) {}
+}
+function bkBasariToast() {
+  try {
+    if (!document.body) return;
+    const t = document.createElement('div');
+    t.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#166534;color:#fff;padding:10px 12px;border-radius:12px;font:600 13px/1.4 system-ui,sans-serif;text-align:center;';
+    t.textContent = '✅ Bekleyen değişiklikler buluta gönderildi.';
+    document.body.appendChild(t); setTimeout(function () { try { t.remove(); } catch (e) {} }, 3000);
+  } catch (e) {}
+}
+async function bkTekrarDene() {
+  const anahtarlar = Object.keys(bkBekleyen);
+  if (!anahtarlar.length) { clearInterval(bkTekrarZamani); bkTekrarZamani = null; bkBanner(false); return; }
+  for (const k of anahtarlar) {
+    const p = bkBekleyen[k]; if (!p) continue;
+    try { await bkRestSet(p.col, p.id, p.data, p.opts); if (bkBekleyen[k] === p) delete bkBekleyen[k]; } catch (e) { console.warn('bulut tekrar denemesi başarısız', k, e); }
+  }
+  if (!Object.keys(bkBekleyen).length) { clearInterval(bkTekrarZamani); bkTekrarZamani = null; bkBanner(false); bkBasariToast(); }
+}
+function bkBasarisiz(col, id, data, opts, hata) {
+  console.warn('Buluta yazılamadı:', col + '/' + id, hata);
+  if (col !== 'programs' && col !== 'states') return;
+  if (hata && hata.code === 'permission-denied') return;
+  bkBekleyen[col + '/' + id] = { col: col, id: id, data: data, opts: opts };
+  bkBanner(true);
+  if (!bkTekrarZamani) bkTekrarZamani = setInterval(bkTekrarDene, 30000);
+}
+try { window.addEventListener('online', function () { if (Object.keys(bkBekleyen).length) bkTekrarDene(); }); } catch (e) {}
+// ---- Firestore belge get/set sarmalayıcı ----
+const BK_OKU_MS = 10000, BK_YAZ_MS = 12000;
+function bkOku(og, col, id, o) {
+  return new Promise(function (res, rej) {
+    let bitti = false, restBasladi = false, t = null;
+    function son(f, v) { if (bitti) return; bitti = true; clearTimeout(t); f(v); }
+    function yedek(sdkHata) {
+      if (bitti || restBasladi) return; restBasladi = true;
+      bkRestGet(col, id).then(function (s) { son(res, s); }, function (e) { son(rej, sdkHata || e); });
+    }
+    t = setTimeout(function () { yedek(null); }, BK_OKU_MS);
+    let p; try { p = og(o); } catch (e) { yedek(e); return; }
+    p.then(function (s) { son(res, s); }, function (e) { yedek(e); });
+  });
+}
+function bkYaz(os, col, id, data, opts) {
+  const key = col + '/' + id;
+  return new Promise(function (res, rej) {
+    let bitti = false, restBasladi = false, t = null;
+    function tamam() { if (bitti) return; bitti = true; clearTimeout(t); delete bkBekleyen[key]; res(); }
+    function hata(e) { if (bitti) return; bitti = true; clearTimeout(t); bkBasarisiz(col, id, data, opts, e); rej(e); }
+    function yedek(sdkHata) {
+      if (bitti || restBasladi) return; restBasladi = true;
+      bkRestSet(col, id, data, opts).then(tamam, function (e) { hata(sdkHata || e); });
+    }
+    t = setTimeout(function () { yedek(null); }, BK_YAZ_MS);
+    let p; try { p = os(data, opts); } catch (e) { yedek(e); return; }
+    p.then(tamam, function (e) {
+      if (e && e.code === 'permission-denied') { hata(e); return; }
+      yedek(e);
+    });
+  });
+}
+function bkKur() {
+  try {
+    if (!cloud.on || !cloud.db || cloud.db.__bk) return;
+    const db = cloud.db; db.__bk = 1;
+    const oc = db.collection.bind(db);
+    db.collection = function (col) {
+      const c = oc.apply(db, arguments);
+      if (col === 'states_backup' || !c || typeof c.doc !== 'function') return c;
+      const od = c.doc.bind(c);
+      c.doc = function (id) {
+        const d = od.apply(c, arguments);
+        if (!id || !d || d.__bk || typeof d.get !== 'function' || typeof d.set !== 'function') return d;
+        d.__bk = 1;
+        const og = d.get.bind(d), os = d.set.bind(d);
+        d.get = function (o) { return bkOku(og, col, id, o); };
+        d.set = function (data, opts) { return bkYaz(os, col, id, data, opts); };
+        return d;
+      };
+      return c;
+    };
+  } catch (e) { console.warn('bulut koruması kurulamadı:', e); }
+}
+const _cloudInit_bk = cloudInit;
+cloudInit = function () { const r = _cloudInit_bk.apply(this, arguments); bkKur(); return r; };
+const _enterApp_bk = enterApp;
+enterApp = async function () { bkKur(); return await _enterApp_bk.apply(this, arguments); };
 
 
 function getUsers() {
