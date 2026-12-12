@@ -4,7 +4,7 @@ const KEY_EK = '_m';
 const SINAV_URL = { '2027': '../index.html', 'maarif': null };
 const SINAV_BILGI = {
   '2027':   { ad: '2027 YKS',           kisa: '2027 YKS',  alt: 'Mevcut müfredat · TYT / AYT / YDT', ikon: '📘' },
-  'maarif': { ad: '2028 YKS · Maarif',  kisa: '2028 Maarif', alt: 'Yeni Maarif modeli · TYT güncel, AYT/YDT yakında', ikon: '🆕' }
+  'maarif': { ad: '2028 YKS · Maarif',  kisa: '2028 Maarif', alt: 'Yeni Maarif modeli · TYT / AYT / YDT', ikon: '🆕' }
 };
 
 // ============================================================
@@ -248,9 +248,8 @@ function cloudInit() {
       // ve daha önce açılışı buna bağlamak başlangıç ekranında sonsuza
       // kadar takılı kalmaya yol açıyordu.
       try {
-        cloud.db.enablePersistence().catch(e => {
-          console.warn('Çevrimdışı kalıcılık açılamadı:', e && e.code);
-        });
+        /* v83: çevrimdışı kalıcılık (IndexedDB) KAPALI — eski tarayıcılarda 'INTERNAL ASSERTION FAILED' ile bozuluyordu.
+           Kayıtlar zaten cihazda (localStorage) tutuluyor; bulut yazma bkYaz() ile REST yedeğine sahip. */
       } catch(e) { console.warn('Çevrimdışı kalıcılık başlatılamadı:', e); }
     }
   } catch(e) { console.warn('Firebase başlatılamadı, yerel modda devam:', e); }
@@ -1202,6 +1201,266 @@ enterApp = async function () {
   vsKonuKurulum();
   return await _enterApp_vs.apply(this, arguments);
 };
+
+// ============================================================
+//  🛡️ PROGRAM VERİSİ KORUMASI (v82)
+//  Hata: öğrenci telefonu yavaş bağlantıda bir kutuyu işaretleyince güncel programı buluttan okuyamıyor,
+//  "eldeki (ESKİ) kopyayla devam et" diyerek ESKİ programı + tiki buluta geri yazıp öğretmenin yeni
+//  programının üzerine yazabiliyordu. Artık: güncel program okunamazsa HİÇBİR ŞEY YAZILMAZ.
+//  Ayrıca öğrencinin kendi "🛠️ Oluştur → Kaydet"i, öğretmen programı bu arada değiştirdiyse onu silmez.
+//  (dpItemTamamToggle/dpKaydet app-veri.js / mantik.js'te → girişte bir kez sarmalanır)
+// ============================================================
+function dpImza(p) {
+  try { return JSON.stringify(p.days.map(d => (d.items || []).map(it => [it && it.tip, it && it.metin, it && it.video, it && it.url]))); }
+  catch (e) { return ''; }
+}
+function dpTazeOku(uid) {
+  // Güncel programı buluttan okur. Okunamazsa (ağ/zaman aşımı/belge yok) null döner.
+  return Promise.race([
+    cloudLoadDoc('programs', uid),
+    new Promise(r => setTimeout(() => r('zaman'), 8000))
+  ]).then(t => (t && t !== 'zaman' && Array.isArray(t.days) && t.days.length === 7) ? t : null).catch(() => null);
+}
+function dpGuvenKurulum() {
+  if (window.__dpGuv || typeof dpItemTamamToggle !== 'function' || typeof dpKaydet !== 'function' || typeof dpOlustur !== 'function') return;
+  window.__dpGuv = 1;
+  dpItemTamamToggle = async function (di, idx) {
+    if (dpTikIslemde) return;
+    dpTikIslemde = true;
+    let yazildi = false;
+    try {
+      const uid = currentUser ? currentUser.id : '';
+      const o0 = dpGetOwn(uid);
+      const it0 = o0.days[di] && o0.days[di].items[idx];
+      const imza = it0 ? JSON.stringify([it0.tip, it0.metin, it0.video, it0.url]) : null;
+      if (cloud.on) {
+        try { if (cloudPendingWrites['programs/' + uid]) cloudFlushOne('programs/' + uid); } catch (e) {}
+        const taze = await dpTazeOku(uid);
+        if (!taze) {
+          appConfirm('⚠️ İşaret kaydedilemedi', 'Güncel programın okunamadı (bağlantı yavaş olabilir). Programın bozulmaması için işaret kaydedilmedi. İnternetini kontrol edip tekrar dene.', 'Tamam', function () {});
+          return;
+        }
+        cloud.programs[uid] = taze;
+      }
+      const own = dpGetOwn(uid);
+      const it = own.days[di] && own.days[di].items[idx];
+      if (it && JSON.stringify([it.tip, it.metin, it.video, it.url]) === imza) {
+        it.tamam = !it.tamam;
+        dpSaveOwn(uid, own);
+        yazildi = true;
+      }
+    } finally {
+      dpTikIslemde = false;
+    }
+    if (state.currentTab === 'dersProgramim') renderDersProgramim(document.getElementById('mainContent'));
+  };
+  const _dpOlustur0 = dpOlustur;
+  dpOlustur = function () {
+    _dpOlustur0.apply(this, arguments);
+    try { dpEditState.tabanImza = dpImza(dpGetOwn(dpOwnUserId())); } catch (e) {}
+  };
+  const _dpKaydet0 = dpKaydet;
+  dpKaydet = async function () {
+    const id = dpOwnUserId();
+    if (cloud.on && id) {
+      try { if (cloudPendingWrites['programs/' + id]) cloudFlushOne('programs/' + id); } catch (e) {}
+      const bilinen = cloud.programs[id] && Array.isArray(cloud.programs[id].days) && cloud.programs[id].days.length === 7;
+      const taze = await dpTazeOku(id);
+      if (!taze && bilinen) {
+        appConfirm('⚠️ Kaydedilemedi', 'Güncel program buluttan okunamadı (bağlantı yavaş olabilir). Mevcut programın üzerine yazılmaması için kaydedilmedi. Tekrar dene.', 'Tamam', function () {});
+        return;
+      }
+      if (taze && dpEditState.tabanImza !== undefined && dpImza(taze) !== dpEditState.tabanImza) {
+        cloud.programs[id] = taze;
+        dpEditState.on = false; dpEditState.draft = null; dpEditState.backup = null; dpVideoSecici = null;
+        appConfirm('⚠️ Program değişmiş', 'Sen düzenlerken programın başka yerden (rehber öğretmenin tarafından) güncellendi. Onu silmemek için değişikliğin kaydedilmedi; güncel program yüklendi.', 'Tamam', function () {});
+        dpRerender();
+        return;
+      }
+    }
+    return _dpKaydet0.apply(this, arguments);
+  };
+}
+const _enterApp_guv = enterApp;
+enterApp = async function () {
+  dpGuvenKurulum();
+  return await _enterApp_guv.apply(this, arguments);
+};
+// ============================================================
+//  ☁️ BULUT BAĞLANTI KORUMASI (v83)
+//  Sorun: eski tarayıcılarda (ör. Windows 7 + eski Yandex) Firestore'un kendi kütüphanesi
+//  "INTERNAL ASSERTION FAILED" hatasıyla bozuluyor; yazma/okuma ne başarılı ne hatalı döner,
+//  uygulama ise "kaydedildi" diyordu. Veri sadece o cihazda kalıyor, bulutta yoktu.
+//  Çözüm: (1) bozuk önbellek (IndexedDB) kapatıldı; (2) bir belge okuma/yazma 10-12 sn içinde
+//  tamamlanmazsa ya da hata verirse, aynı işlem Firestore REST API'siyle (kütüphaneden bağımsız)
+//  yapılır; (3) her iki yol da başarısızsa EKRANDA kırmızı uyarı çıkar ve 30 sn'de bir otomatik
+//  tekrar denenir. Normal tarayıcılarda hiçbir şey değişmez (kütüphane zaten hemen yanıt verir).
+// ============================================================
+function bkSeg(k) { return /^[A-Za-z_][A-Za-z_0-9]*$/.test(k) ? k : '`' + String(k).replace(/\\/g, '\\\\').replace(/`/g, '\\`') + '`'; }
+function bkTv(v) {
+  if (v === null || v === undefined) return { nullValue: null };
+  if (typeof v === 'string') return { stringValue: v };
+  if (typeof v === 'boolean') return { booleanValue: v };
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(bkTv) } };
+  if (typeof v === 'object') {
+    const f = {};
+    Object.keys(v).forEach(function (k) { if (v[k] !== undefined) f[k] = bkTv(v[k]); });
+    return { mapValue: { fields: f } };
+  }
+  throw new Error('desteklenmeyen değer');
+}
+function bkFv(v) {
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return +v.integerValue;
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(bkFv);
+  if ('mapValue' in v) { const o = {}, f = v.mapValue.fields || {}; for (const k in f) o[k] = bkFv(f[k]); return o; }
+  return null;
+}
+function bkYollar(obj, onek, out) {
+  Object.keys(obj).forEach(function (k) {
+    const v = obj[k];
+    if (v === undefined) return;
+    const yol = onek ? onek + '.' + bkSeg(k) : bkSeg(k);
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length) bkYollar(v, yol, out);
+    else out.push(yol);
+  });
+  return out;
+}
+function bkTemel() { return 'projects/' + FIREBASE_CONFIG.projectId + '/databases/(default)/documents'; }
+async function bkToken() {
+  const u = cloud.auth && cloud.auth.currentUser;
+  if (!u) throw new Error('oturum yok');
+  return await u.getIdToken();
+}
+async function bkRestGet(col, id) {
+  const tok = await bkToken();
+  const r = await fetch('https://firestore.googleapis.com/v1/' + bkTemel() + '/' + col + '/' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 404) return { exists: false, id: id, data: function () { return undefined; }, get: function () { return undefined; } };
+  if (!r.ok) { const e = new Error('REST ' + r.status); if (r.status === 403) e.code = 'permission-denied'; throw e; }
+  const j = await r.json();
+  const d = bkFv({ mapValue: { fields: j.fields || {} } });
+  return { exists: true, id: id, data: function () { return JSON.parse(JSON.stringify(d)); }, get: function (f) { return d[f]; } };
+}
+async function bkRestSet(col, id, data, opts) {
+  const tok = await bkToken();
+  const temiz = JSON.parse(JSON.stringify(data));
+  const fields = bkTv(temiz).mapValue.fields;
+  const yaz = { update: { name: bkTemel() + '/' + col + '/' + id, fields: fields } };
+  if (opts && opts.merge) {
+    const yollar = bkYollar(temiz, '', []);
+    if (!yollar.length) return;
+    yaz.updateMask = { fieldPaths: yollar };
+  }
+  const r = await fetch('https://firestore.googleapis.com/v1/' + bkTemel() + ':commit', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ writes: [yaz] })
+  });
+  if (!r.ok) { const e = new Error('REST ' + r.status); if (r.status === 403) e.code = 'permission-denied'; throw e; }
+}
+// ---- Kullanıcıya görünür durum ----
+const bkBekleyen = {};
+let bkTekrarZamani = null;
+function bkBanner(goster) {
+  try {
+    let b = document.getElementById('bkUyari');
+    if (!goster) { if (b) b.remove(); return; }
+    if (b || !document.body) return;
+    b = document.createElement('div'); b.id = 'bkUyari';
+    b.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#b91c1c;color:#fff;padding:10px 12px;border-radius:12px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3);text-align:center;';
+    b.textContent = '⚠️ Son değişiklikler buluta gönderilemedi. Veri bu cihazda duruyor. İnternetini kontrol et ve uygulamayı kapatma; otomatik tekrar denenecek.';
+    document.body.appendChild(b);
+  } catch (e) {}
+}
+function bkBasariToast() {
+  try {
+    if (!document.body) return;
+    const t = document.createElement('div');
+    t.style.cssText = 'position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#166534;color:#fff;padding:10px 12px;border-radius:12px;font:600 13px/1.4 system-ui,sans-serif;text-align:center;';
+    t.textContent = '✅ Bekleyen değişiklikler buluta gönderildi.';
+    document.body.appendChild(t); setTimeout(function () { try { t.remove(); } catch (e) {} }, 3000);
+  } catch (e) {}
+}
+async function bkTekrarDene() {
+  const anahtarlar = Object.keys(bkBekleyen);
+  if (!anahtarlar.length) { clearInterval(bkTekrarZamani); bkTekrarZamani = null; bkBanner(false); return; }
+  for (const k of anahtarlar) {
+    const p = bkBekleyen[k]; if (!p) continue;
+    try { await bkRestSet(p.col, p.id, p.data, p.opts); if (bkBekleyen[k] === p) delete bkBekleyen[k]; } catch (e) { console.warn('bulut tekrar denemesi başarısız', k, e); }
+  }
+  if (!Object.keys(bkBekleyen).length) { clearInterval(bkTekrarZamani); bkTekrarZamani = null; bkBanner(false); bkBasariToast(); }
+}
+function bkBasarisiz(col, id, data, opts, hata) {
+  console.warn('Buluta yazılamadı:', col + '/' + id, hata);
+  if (col !== 'programs' && col !== 'states') return;
+  if (hata && hata.code === 'permission-denied') return;
+  bkBekleyen[col + '/' + id] = { col: col, id: id, data: data, opts: opts };
+  bkBanner(true);
+  if (!bkTekrarZamani) bkTekrarZamani = setInterval(bkTekrarDene, 30000);
+}
+try { window.addEventListener('online', function () { if (Object.keys(bkBekleyen).length) bkTekrarDene(); }); } catch (e) {}
+// ---- Firestore belge get/set sarmalayıcı ----
+const BK_OKU_MS = 10000, BK_YAZ_MS = 12000;
+function bkOku(og, col, id, o) {
+  return new Promise(function (res, rej) {
+    let bitti = false, restBasladi = false, t = null;
+    function son(f, v) { if (bitti) return; bitti = true; clearTimeout(t); f(v); }
+    function yedek(sdkHata) {
+      if (bitti || restBasladi) return; restBasladi = true;
+      bkRestGet(col, id).then(function (s) { son(res, s); }, function (e) { son(rej, sdkHata || e); });
+    }
+    t = setTimeout(function () { yedek(null); }, BK_OKU_MS);
+    let p; try { p = og(o); } catch (e) { yedek(e); return; }
+    p.then(function (s) { son(res, s); }, function (e) { yedek(e); });
+  });
+}
+function bkYaz(os, col, id, data, opts) {
+  const key = col + '/' + id;
+  return new Promise(function (res, rej) {
+    let bitti = false, restBasladi = false, t = null;
+    function tamam() { if (bitti) return; bitti = true; clearTimeout(t); delete bkBekleyen[key]; res(); }
+    function hata(e) { if (bitti) return; bitti = true; clearTimeout(t); bkBasarisiz(col, id, data, opts, e); rej(e); }
+    function yedek(sdkHata) {
+      if (bitti || restBasladi) return; restBasladi = true;
+      bkRestSet(col, id, data, opts).then(tamam, function (e) { hata(sdkHata || e); });
+    }
+    t = setTimeout(function () { yedek(null); }, BK_YAZ_MS);
+    let p; try { p = os(data, opts); } catch (e) { yedek(e); return; }
+    p.then(tamam, function (e) {
+      if (e && e.code === 'permission-denied') { hata(e); return; }
+      yedek(e);
+    });
+  });
+}
+function bkKur() {
+  try {
+    if (!cloud.on || !cloud.db || cloud.db.__bk) return;
+    const db = cloud.db; db.__bk = 1;
+    const oc = db.collection.bind(db);
+    db.collection = function (col) {
+      const c = oc.apply(db, arguments);
+      if (col === 'states_backup' || !c || typeof c.doc !== 'function') return c;
+      const od = c.doc.bind(c);
+      c.doc = function (id) {
+        const d = od.apply(c, arguments);
+        if (!id || !d || d.__bk || typeof d.get !== 'function' || typeof d.set !== 'function') return d;
+        d.__bk = 1;
+        const og = d.get.bind(d), os = d.set.bind(d);
+        d.get = function (o) { return bkOku(og, col, id, o); };
+        d.set = function (data, opts) { return bkYaz(os, col, id, data, opts); };
+        return d;
+      };
+      return c;
+    };
+  } catch (e) { console.warn('bulut koruması kurulamadı:', e); }
+}
+const _cloudInit_bk = cloudInit;
+cloudInit = function () { const r = _cloudInit_bk.apply(this, arguments); bkKur(); return r; };
+const _enterApp_bk = enterApp;
+enterApp = async function () { bkKur(); return await _enterApp_bk.apply(this, arguments); };
 
 
 function getUsers() {
@@ -3161,7 +3420,7 @@ function buildNav() {
 function renderTab(tab) {
   const el = document.getElementById('mainContent');
   if (tab === 'dashboard') renderDashboard(el);
-  else if (tab === 'denemeler') renderDenemeler(el);
+  else if (tab === 'denemeler') renderDenemelerim(el); // v85: Maarif'te uygulama içi deneme yok → "Yakında" ekranı
   else if (tab === 'grafik') renderGrafik(el);
   else if (tab === 'sorubankasi') renderSoruBankasi(el);
   else if (tab === 'veriGirisi') renderVeriGirisi(el);
@@ -4561,19 +4820,19 @@ const VG_DERSLER = {
     { key:'tytDin',       ad:'Din Kültürü', emoji:'☪️', renk:'#ca8a04', grad:'linear-gradient(135deg,#78350f,#ca8a04)', kazanimlar:["9.1.1. İnsan ve İnsanın Yaratılışı", "9.1.2. Doğruyu Arayan Bir Varlık Olarak İnsan", "9.1.3. İbadet ve Dua Eden Bir Varlık Olarak İnsan", "9.1.4. Kur’an’dan Mesajlar", "9.2.1. İman ve İmanın Mahiyeti", "9.2.2. İslam’da İman Esasları", "9.2.3. İmanın Bireye ve Topluma Kazandırdıkları", "9.2.4. Kur’an’dan Mesajlar", "9.3.1. İslam’da İbadetin Kapsamı", "9.3.2. İslam’da Temel İbadetler", "9.3.3. İnsan ve İbadet", "9.3.4. Kur’an’dan Mesajlar", "9.4.1. İslam’da Ahlakın Mahiyeti", "9.4.2. Ahlakın Temel Unsurları", "9.4.3. Ahlaki Tutum ve Davranışlar", "9.4.4. Kur’an’dan Mesajlar", "9.5.1. Hz. Muhammed’in Beşerî ve Peygamberlik Yönü", "9.5.2. Hz. Muhammed’in Örnekliği", "9.5.3. Kültürümüzde Hz. Muhammed ve Ehlibeyt Sevgisi", "9.5.4. Kur’an’dan Mesajlar", "10.1.1. İslam’da Bilginin Yeri", "10.1.2. İslam’da Bilgi Kaynakları", "10.1.3. Allah-Âlem İlişkisi", "10.1.4. Kur’an’dan Mesajlar", "10.2.1. Kozmolojik Delil", "10.2.2. Teleolojik Delil", "10.2.3. Ontolojik Delil", "10.2.4. Dinî Tecrübe Delili", "10.2.5. Allah’ı İsim ve Sıfatlarıyla Tanımak", "10.2.6. Kur’an’dan Mesajlar", "10.3.1. İslam’ın Tevhit İlkesi", "10.3.2. İslam’da Adalet ve Eşitlik", "10.3.3. İslam ve Barış", "10.3.4. Kur’an’dan Mesajlar", "10.4.1. İnsan, Çevre ve Ahlak", "10.4.2. Teknoloji ve Ahlak", "10.4.3. Çevre ve Teknoloji", "10.4.4. Kur’an’dan Mesajlar", "10.5.1. Dinî Yorum Farklılıklarının Sebepleri", "10.5.2. Ehlisünnet", "10.5.3. Şia", "10.5.4. Kur’an’dan Mesajlar"] }
   ],
   AYT: [
-    { key:'aytEdebiyat',  ad:'Edebiyat',   emoji:'📚', renk:'#dc2626', grad:'linear-gradient(135deg,#7f1d1d,#dc2626)', kazanimlar:['Şiir Bilgisi','Söz Sanatları','Nesir Bilgisi','İslamiyet Öncesi Türk Edebiyatı / Geçiş Dönemi Türk Edebiyatı','Halk Edebiyatı','Divan Edebiyatı','Tanzimat Dönemi Türk Edebiyatı','Servetifünun Dönemi Türk Edebiyatı / Fecriâti Dönemi Türk Edebiyatı','Millî Edebiyat Dönemi Türk Edebiyatı','Cumhuriyet Dönemi Türk Edebiyatı','Geleneksel Türk Tiyatrosu','Masal / Fabl / Destan / Halk Hikâyesi','Edebî Akımlar'] },
-    { key:'aytMatematik', ad:'Matematik',   emoji:'📈', renk:'#5a9ee8', grad:'linear-gradient(135deg,#1d4ed8,#3b82f6)', kazanimlar:['Polinomlar','Fonksiyonlarda Uygulamalar (fonksiyonla ilgili uygulamalar / fonksiyon dönüşümleri / ikinci dereceden fonksiyon ve grafikleri)','2. Dereceden Denklemler','Eşitsizlikler','Parabol','Karmaşık Sayılar','Binom','Trigonometri','Üstel ve Logaritmik Fonksiyonlar','Diziler','Limit ve Süreklilik','Türev','İntegral'] },
-    { key:'aytGeometri',  ad:'Geometri',    emoji:'📏', renk:'#7c3aed', grad:'linear-gradient(135deg,#4c1d95,#7c3aed)', kazanimlar:['Üçgen','Çokgen','Özel Dörtgenler','Çember ve Daire','Doğrunun Analitik İncelenmesi','Çemberin Analitik İncelenmesi','Dönüşümler','Katı Cisimler'] },
-    { key:'aytFizik',     ad:'Fizik',        emoji:'⚛️', renk:'#0284c7', grad:'linear-gradient(135deg,#0c4a6e,#0284c7)', kazanimlar:['Vektörler','Bağıl Hareket',"Newton'ın Hareket Yasaları",'Bir Boyutta Sabit İvmeli Hareket','İki Boyutta Hareket','Enerji ve Hareket','İtme ve Çizgisel Momentum','Tork','Denge ve Denge Şartları','Basit Makineler','Elektriksel Kuvvet, Elektriksel Alan ve Elektriksel Potansiyel','Düzgün Elektrik Alan ve Sığa','Manyetizma ve Elektromanyetik İndüklenme','Alternatif Akım','Transformatörler','Düzgün Çembersel Hareket','Dönerek Öteleme Hareketi','Kütle Çekim Kuvveti','Kepler Kanunları','Basit Harmonik Hareket','Dalgalarda Kırınım, Girişim ve Doppler Olayı','Elektromanyetik Dalgalar','Büyük Patlama ve Evrenin Oluşumu','Radyoaktivite','Özel Görelilik','Fotoelektrik Olayı','Compton Saçılması ve De Broglie Dalga Boyu','Görüntüleme Teknolojileri','Süper İletkenler','Laser Işınları'] },
-    { key:'aytKimya',     ad:'Kimya',        emoji:'🧪', renk:'#9333ea', grad:'linear-gradient(135deg,#4c1d95,#9333ea)', kazanimlar:['Modern Atom Teorisi','Gazlar','Sıvı Çözeltiler ve Çözünürlük','Kimyasal Tepkimelerde Enerji','Kimyasal Tepkimelerde Hız','Kimyasal Tepkimelerde Denge','Kimya ve Elektrik','Karbon Kimyasına Giriş','Organik Bileşikler'] },
-    { key:'aytBiyoloji',  ad:'Biyoloji',     emoji:'🧬', renk:'#16a34a', grad:'linear-gradient(135deg,#14532d,#16a34a)', kazanimlar:['Denetleyici ve Düzenleyici Sistem, Duyu Organları','Destek ve Hareket Sistemi','Sindirim Sistemi','Dolaşım Sistemleri','Solunum Sistemi','Üriner Sistem','Üreme Sistemi ve Embriyonik Gelişim','Komünite Ekolojisi','Popülasyon Ekolojisi','Nükleik Asitlerin Keşfi ve Önemi','Genetik Şifre ve Protein Sentezi','Canlılık ve Enerji','Fotosentez','Kemosentez','Hücresel Solunum','Bitkilerin Yapısı','Bitkilerde Madde Taşınması','Bitkilerde Eşeyli Üreme','Canlılar ve Çevre'] },
-    { key:'aytTarih', ad:'Tarih', emoji:'🏛️', renk:'#b45309', grad:'linear-gradient(135deg,#78350f,#b45309)', kazanimlar:["Tarih ve Zaman","İnsanlığın İlk Dönemleri","İlk ve Orta Çağlarda Türk Dünyası","İslam Medeniyetinin Doğuşu","Türklerin İslamiyet'i Kabulü ve İlk Türk İslam Devletleri","Yerleşme ve Devletleşme Sürecinde Selçuklu Türkiyesi","Beylikten Devlete Osmanlı Siyaseti (1302-1453)","Devletleşme Sürecinde Savaşçılar ve Askerler","Beylikten Devlete Osmanlı Medeniyeti","Dünya Gücü Osmanlı (1453-1595)","Sultan ve Osmanlı Merkez Teşkilatı","Klasik Çağ'da Osmanlı Toplum Düzeni","Değişen Dünya Dengeleri Karşısında Osmanlı Siyaseti (1595-1774)","Değişim Çağında Avrupa ve Osmanlı","Devrimler Çağında Değişen Devlet-Toplum İlişkileri","Uluslararası İlişkilerde Denge Stratejisi (1774-1914)","XIX ve XX. Yüzyılda Değişen Sosyoekonomik Hayat","20. Yüzyıl Başlarında Osmanlı Devleti ve Dünya","Millî Mücadele","Atatürkçülük ve Türk İnkılabı","İki Savaş Arasındaki Dönemde Türkiye ve Dünya","II. Dünya Savaşı Sürecinde Türkiye ve Dünya","İkinci Dünya Savaşı Sonrasında Türkiye ve Dünya","Toplumsal Devrim Çağında Dünya ve Türkiye","21. Yüzyılın Eşiğinde Türkiye ve Dünya"] },
-    { key:'aytCografya', ad:'Coğrafya', emoji:'🗺️', renk:'#059669', grad:'linear-gradient(135deg,#065f46,#059669)', kazanimlar:['Doğal Sistemler','Beşerî Sistemler','Küresel Ortam: Bölgeler ve Ülkeler','Çevre ve Toplum'] },
+    { key:'aytEdebiyat',  ad:'Edebiyat',   emoji:'📚', renk:'#dc2626', grad:'linear-gradient(135deg,#7f1d1d,#dc2626)', kazanimlar:['9.1.1. Okuma: Şiir (“San’at”)','9.1.2. Okuma: Deneme (“Picasso’nun Hatları”)','9.2.1. Okuma: Hikâye (“Bir Kavak ve İnsanlar”)','9.2.2. Okuma: Anı (“Nihayet Beklediğimiz Büyük Gün”)','9.3.1. Okuma: Hikâye (“Eskici”)','9.3.2. Okuma: Gezi Yazısı (“Bizim Akdeniz’den”)','9.4.1. Okuma: Roman (“Çalıkuşu”)','9.4.2. Okuma: Eleştiri (“Parasız Yatılı”)','10.1.1. Okuma: Koşuk','10.1.2. Okuma: Türkü (“Turnalar”)','10.2.1. Okuma: Gazel','10.2.2. Okuma: Saf Şiir (“Kaldırımlar”)','10.3.1. Okuma: Destan (“Oğuz Kağan Destanı”)','10.3.2. Okuma: Mesnevi (“Harnâme”)','10.4.1. Okuma: Dede Korkut Hikâyeleri (“Salur Kazan’ın Yedi Başlı Ejderhayı Öldürdüğü Boy”)','10.4.2. Okuma: Tanzimat Şiiri (“Hürriyet Kasîdesi”)','11.1.1. Okuma: Karagöz Oyunu (“Yazıcı”)','11.1.2. Okuma: Mektup (“Âli’ye Mektuplar”)','11.1.3. Okuma: Dilekçe','11.2.1. Okuma: Hikâye (“Oğulla Buluşma”)','11.2.2. Okuma: Anı (“Eski İstanbul’dan Çizgiler”)','11.2.3. Okuma: Orhun Abideleri','11.2.4. Okuma: Dîvânu Lugâti’t-Türk','11.3.1. Okuma: Roman (“Huzur”)','11.3.2. Okuma: Biyografi (“Mehmet Akif Ersoy”)','11.3.3. Okuma: Tezkire (“Usûlî”)','11.4.1. Okuma: Tiyatro (“Ben, Mimar Sinan”)','11.4.2. Okuma: Küçürek Hikâye (“Merdiven”)'] },
+    { key:'aytMatematik', ad:'Matematik',   emoji:'📈', renk:'#5a9ee8', grad:'linear-gradient(135deg,#1d4ed8,#3b82f6)', kazanimlar:['11.1.1. İki Nicel Değişkenli Veriler','11.1.2. Başkaları Tarafından Oluşturulan İki Nicel Değişkenli Verileri İnceleme','11.3.1. Trigonometrik Fonksiyonlar ve Nitel Özellikleri','11.3.2. Trigonometrik Fonksiyonlarla İfade Edilebilen Denklemler İçeren Problemler','11.4.1. Üstel Fonksiyonlar ve Nitel Özellikleri','11.4.2. Üstel Fonksiyonların Ters Fonksiyonları','11.4.3. Logaritmik Fonksiyonlar ve Nitel Özellikleri','11.4.4. Üstel ve Logaritmik Fonksiyonlarla İfade Edilebilen Denklem ve Eşitsizlikler İçeren Problemler','11.5.1. Fonksiyonların Bileşkesi','11.5.2. Fonksiyonlarda Dört İşlem'] },
+    { key:'aytGeometri',  ad:'Geometri',    emoji:'📏', renk:'#7c3aed', grad:'linear-gradient(135deg,#4c1d95,#7c3aed)', kazanimlar:['11.2.1. Dörtgenlerin Özellikleri','11.2.2. Özel Dörtgenler Arasındaki İlişkiler','11.2.3. Çokgenlerin Sınıflandırılması','11.2.4. Dışbükey Çokgenlerin Özellikleri','11.2.5. Çokgenlerle İlgili Problemler'] },
+    { key:'aytFizik',     ad:'Fizik',        emoji:'⚛️', renk:'#0284c7', grad:'linear-gradient(135deg,#0c4a6e,#0284c7)', kazanimlar:["11.1.1. Serbest Düşme","11.1.2. İki Boyutta Sabit İvmeli Hareket","11.1.3. Newton’ın Hareket Yasaları","11.1.4. Sürtünme Kuvveti","11.1.5. Limit Hız","11.1.6. Düzgün Çembersel Hareket","11.2.1. Elektriksel Kuvvet ve Elektriksel Alan","11.2.2. Manyetik Alan ve Manyetik Kuvvet","11.2.3. İndüksiyon Akımı","11.2.4. Transformatörler","11.3.1. Işık Şiddeti, Işık Akısı ve Aydınlanma","11.3.2. Düzlem Aynalar","11.3.3. Küresel Aynalar","11.3.4. Kırılma","11.3.5. Görünür Derinlik","11.3.6. Fiber Optik","11.3.7. Prizmalar","11.3.8. Mercekler"] },
+    { key:'aytKimya',     ad:'Kimya',        emoji:'🧪', renk:'#9333ea', grad:'linear-gradient(135deg,#4c1d95,#9333ea)', kazanimlar:["11.1.1. Tepkimelerde Meydana Gelen Enerji Değişimi","11.1.2. Maddelerin Enerji Kaynağı Olma Potansiyeli","11.1.3. Bağ Enerjileriyle Tepkime Entalpisinin Hesaplanması","11.1.4. Standart Oluşum Entalpisi","11.2.1. Kimyasal Tepkimelerin Gerçekleşmesi İçin Gerekli Şartlar","11.2.2. Tepken ve Ürün Derişimleriyle Ortalama Tepkime Hızlarının Hesaplanması","11.2.3. Tepkime Hızına Etki Eden Faktörler","11.2.4. Kimyasal Tepkimelerin Hız Denklemi","11.3.1. Tersinir Tepkimelerin Özellikleri","11.3.2. Fiziksel ve Kimyasal Değişimlerde Denge","11.3.3. Denge Sabiti İfadesinin Yazılması","11.3.4. Tepkime Oranı","11.3.5. Dengeyi Etkileyen Faktörler","11.4.1. Saf Suyun Otoiyonizasyonu","11.4.2. Asit-Baz Teorilerinin Karşılaştırılması","11.4.3. Asitlerin ve Bazların Kuvveti","11.4.4. Kuvvetli Asit-Zayıf Asit ve Kuvvetli Baz-Zayıf Baz Sulu Çözeltilerindeki pH Hesaplamaları","11.4.5. Kuvvetli Asit ve Kuvvetli Bazların Nötralleşme Tepkimeleri","11.4.6. Kuvvetli Asit-Kuvvetli Baz Titrasyonları","11.4.7. Asidik ve Bazik Ürünlerin Seçiminde Dikkat Edilmesi Gerekenler","11.5.1. Suda Az Çözünen Tuzların Molar Çözünürlükleri","11.5.2. Suda Az Çözünen Tuzların Çözünürlüğüne Etki Eden Faktörler","11.6.1. Yeşil Hidrojen Enerjisi","11.6.2. Nanoteknolojik Ürünlerin Potansiyel Faydaları ve Olası Zararları","11.6.3. Mikroplastik ve Nanoplastikler"] },
+    { key:'aytBiyoloji',  ad:'Biyoloji',     emoji:'🧬', renk:'#16a34a', grad:'linear-gradient(135deg,#14532d,#16a34a)', kazanimlar:["11.1.1. Farklı Canlıların Uyaranlara Karşı Oluşturduğu Tepki Mekanizmaları","11.1.2. Bitkisel Hormonların Etkileri","11.1.3. Bitkilerdeki Tepki Mekanizmaları","11.1.4. Bitkilerde Yönelme Hareketleri","11.1.5. Duyu Reseptörleri ve Duyu Organları","11.1.6. Hayvanlarda Sinir Sistemi Farklılıkları","11.1.7. İnsanda Sinir Sistemi","11.1.8. Refleks Mekanizması","11.1.9. Harekete Dayalı Tepki","11.1.10. İskelet Kaslarının Kasılma ve Gevşeme Mekanizması","11.1.11. Bağışıklık Sistemi","11.1.12. Alerjik Tepkiler","11.2.1. Homeostazinin Canlılar İçin Önemi","11.2.2. Homeostatik Süreçler","11.2.3. Pozitif ve Negatif Geri Bildirim","11.2.4. Homeostazinin Sağlanmasında Sinir Sisteminin Etkileri","11.2.5. Endokrin Sisteminin Homeostazi İşlevi","11.2.6. Dolaşım Sistemi ve Homeostazi Arasındaki İlişki","11.2.7. Solunum Sisteminin Homeostazinin Sağlanmasındaki Rolü","11.2.8. Boşaltım Sisteminin Homeostazi İşlevi","11.2.9. Homeostazinin Sağlanmasında Sistemlerin Eş Güdümlü Çalışması","11.2.10. Homeostazinin Sağlanamadığı Durumlar"] },
+    { key:'aytTarih', ad:'Tarih', emoji:'🏛️', renk:'#b45309', grad:'linear-gradient(135deg,#78350f,#b45309)', kazanimlar:["11.1.1. Osmanlı Devleti'nin 1683-1789 Yılları Arasındaki Siyasi ve Askerî Mücadeleleri","11.1.2. Lale Devri'nin Devlet ve Toplum Hayatına Etkileri","11.1.3. 1755 Lizbon ve 1766 İstanbul Depremlerinin Etkileri","11.1.4. Sanayi Devrimi'nin Meydana Getirdiği Siyasi, Sosyal ve Ekonomik Değişim","11.2.1. Fransız İhtilali'nin Devlet ve Toplum Hayatında Meydana Getirdiği Değişim","11.2.2. 1789-1908 Yılları Arasında Osmanlı Devleti'nde Meydana Gelen Siyasi, Askerî ve İdari Gelişmeler","11.2.3. 1789-1908 Yılları Arasında Osmanlı Devleti'nde Bilim, Sanat ve Teknoloji Alanlarında Meydana Gelen Gelişmeler","11.2.4. Osmanlı Devleti'nde Sanayileşme Çabaları","11.3.1. 1908-1918 Yılları Arasında Osmanlı Devleti'nde Meydana Gelen Siyasi ve Askerî Gelişmeler","11.3.2. 1908-1918 Yılları Arasında Yaşanan Kitlesel Göç ve Salgınlar","11.3.3. Osmanlı Devleti'nin İnsanlık Tarihine Katkıları"] },
+    { key:'aytCografya', ad:'Coğrafya', emoji:'🗺️', renk:'#059669', grad:'linear-gradient(135deg,#065f46,#059669)', kazanimlar:["11.1.1. Mekânsal Sorunlar Karşısında Coğrafya Bilimi","11.2.1. Web Tabanlı CBS Uygulamaları","11.3.1. Su Kaynakları","11.3.2. Türkiye'deki Su Kaynaklarının Etkileri","11.4.1. Yerleşmelerin Mekânsal Organizasyonları","11.4.2. Yerleşmelerin Etki Alanları","11.5.1. Tarımsal Faaliyetler ve Gıda Güvencesi","11.5.2. Tarım Uygulamalarında Sürdürülebilirlik","11.5.3. Stratejik ve Kritik Madenler","11.5.4. Enerji Kaynakları","11.5.5. Sanayileşmenin Mekânsal Etkileri","11.6.1. Gezegen Sınırı","11.6.2. Küresel İklim Değişikliği","11.6.3. Türkiye'de Suyun Sürdürülebilir Kullanımı","11.7.1. Türkiye'nin Kültürel Hinterlandı","11.7.2. Tarımsal Üretim: Hollanda","11.7.3. Sanayileşme Süreci: Almanya ve Mısır","11.7.4. Madencilik Faaliyetleri: Avustralya","11.7.5. Enerji Kaynakları: Rusya ve Suudi Arabistan"] },
     { key:'aytFelsefe',   ad:'Felsefe',      emoji:'💭', renk:'#9333ea', grad:'linear-gradient(135deg,#581c87,#9333ea)', kazanimlar:["10.1.1. Felsefenin Anlamı", "10.1.2. Felsefi Düşüncenin Gelişimi", "10.1.3. Felsefi Düşüncenin Özellikleri", "10.1.4. Felsefi Soruların Temel Özellikleri", "10.1.5. Felsefenin Diğer Alanlarla İlişkisi", "10.1.6. Felsefenin Bireysel ve Toplumsal İşlevi", "10.2.1. Düşünme ve Dil İlişkisi", "10.2.2. Mantık ve Argümantasyonun Temel Kavramları", "10.2.3. Argümantasyonun Yapısı", "10.3.1. Varlık Felsefesinin Konusu ve Temel Kavramları", "10.3.2. Varlık Temel Problemleri (Varlığın Var Olup Olmadığı, Varlığın Ne Olduğu)", "10.4.1. Bilgi Felsefesinin Konusu ve Temel Kavramları", "10.4.2. Bilgi Felsefesinin Temel Problemleri (Bilginin İmkânı, Kaynağı ve Doğruluk Ölçütleri)", "10.5.1. Ahlak Felsefesinin Konusu ve Temel Kavramları", "10.5.2. Ahlak Felsefesinin Temel Problemleri (Evrensel Ahlak Yasasının İmkânı, Özgürlük-Sorumluluk İlişkisi)", "10.6.1. Estetik ve Sanat Felsefesinin Konusu ve Temel Kavramları", "10.6.2. Estetik ve Sanat Felsefesinin Temel Problemleri (Güzellik ve Ortak Estetik Yargıların İmkânı)", "10.7.1. Siyaset Felsefesinin Konusu ve Temel Kavramları", "10.7.2. Siyaset Felsefesinin Temel Problemleri (Devletin Kökeni, İktidarın Kaynağı ve Meşruiyeti, İdeal Düzen ve Ütopyalar)", "10.8.1. Din Felsefesinin Konusu ve Temel Kavramları", "10.8.2. Din Felsefesinin Temel Problemleri (Tanrı’nın Varlığına İlişkin Görüşler, Tanrı’nın Varlığına Yönelik Kanıtlamalar, Evrenin Sonluluğu ve Sonsuzluğu, Ruhun Ölümsüzlüğü)", "10.9.1. Bilim Felsefesinin Konusu ve Temel Kavramları", "10.9.2. Bilim Felsefesinin Temel Problemleri (Bilimin Ne Olduğu, Bilimin Yöntemi)", "11.1.1. Çevre ve İnsan İlişkisi", "11.1.2. Çevre Etiği", "11.2.1. Teknoloji ve İnsan Hayatı", "11.2.2. Teknoloji Bağlamında Ontolojik Problemler", "11.2.3. Teknoloji Bağlamında Aksiyolojik Problemler", "11.3.1. Akıl-İnanç İlişkisine Yönelik Felsefi Sorular ve Problemler", "11.3.2. Akıl-İnanç İlişkisine Yönelik Felsefi Görüş ve Argümanlar", "11.4.1. Edebiyat-Felsefe İlişkisi", "11.4.2. Edebi Unsurlara Felsefi Bakış", "11.4.3. Edebi Unsurlarla Felsefe Yapma", "11.5.1. Hayatın Anlamına Yönelik Felsefi Sorular ve Problemler", "11.5.2. Mutluluk ve Hayat İlişkisi", "11.5.3. Varoluş ve Kendi Olma Problemi", "11.6.1. Hukuk ve İnsan", "11.6.2. Hukukun Gereği ve Önemi", "11.6.3. Hukukun Kaynağı", "11.6.4. Ahlak-Hukuk İlişkisi"] },
-    { key:'aytDin',       ad:'Din Kültürü',  emoji:'☪️', renk:'#ca8a04', grad:'linear-gradient(135deg,#78350f,#ca8a04)', kazanimlar:['Gönül Coğrafyamız','İslam ve İbadet','Allah İnsan İlişkisi','Hz. Muhammed ve Gençlik','Din ve Hayat','Ahlaki Tutum ve Davranışlar','İslam Düşüncesinde İtikadi, Siyasi ve Fıkhi Yorumlar','Dünya ve Ahiret',"Kur'an'a Göre Hz. Muhammed","Kur'an'da Bazı Kavramlar",'İnançla İlgili Meseleler','Yahudilik ve Hristiyanlık','İslam ve Bilim',"Anadolu'da İslam",'İslam Düşüncesinde Tasavvufi Yorumlar','Güncel Dinî Meseleler','Hint ve Çin Dinleri'] },
-    { key:'aytPsikoloji', ad:'Psikoloji',    emoji:'🧠', renk:'#0ea5e9', grad:'linear-gradient(135deg,#0369a1,#0ea5e9)', kazanimlar:['Psikoloji Bilimini Tanıyalım','Psikolojinin Temel Süreçleri','Öğrenme, Bellek, Düşünme','Ruh Sağlığının Temelleri'] },
-    { key:'aytSosyoloji', ad:'Sosyoloji',    emoji:'👥', renk:'#f97316', grad:'linear-gradient(135deg,#c2410c,#f97316)', kazanimlar:['Sosyolojiye Giriş','Birey ve Toplum','Toplumsal Yapı','Toplumsal Değişme ve Gelişme','Toplum ve Kültür','Toplumsal Kurumlar'] },
-    { key:'aytMantik', ad:'Mantık',       emoji:'🔎', renk:'#14b8a6', grad:'linear-gradient(135deg,#0f766e,#14b8a6)', kazanimlar:['Mantığa Giriş','Klasik Mantık','Mantık ve Dil','Sembolik Mantık'] }
+    { key:'aytDin',       ad:'Din Kültürü',  emoji:'☪️', renk:'#ca8a04', grad:'linear-gradient(135deg,#78350f,#ca8a04)', kazanimlar:["1.1. İnsan ve Kader", "1.2. Akıl, İrade ve Sorumluluk Sahibi Bir Varlık Olarak İnsan", "1.3. Kur’an’dan Mesajlar (Kader, İrade ve Sorumluluk)", "2.1. Din", "2.2. Din, Felsefe ve Bilim", "2.3. Din ve Sanat", "2.4. Kur’an’dan Mesajlar (Tefekkür ve Evren)", "3.1. Medeniyetin Oluşumu", "3.2. İslam Medeniyetinin İzleri", "3.3. İslam Medeniyetinin Bugünü ve Geleceği", "3.4. Kur’an’dan Mesajlar (Tarihten Ders Almak)", "4.1. İnançla İlgili Felsefi Yaklaşımlar", "4.2. Kötülük Problemi", "4.3. Yeni Dinî Hareketler ve Din İstismarı", "4.4. Kur’an’dan Mesajlar (Allah’ın İsim ve Sıfatları)", "5.1. Yahudilik", "5.2. Hristiyanlık"] },
+    { key:'aytPsikoloji', ad:'Psikoloji',    emoji:'🧠', renk:'#0ea5e9', grad:'linear-gradient(135deg,#0369a1,#0ea5e9)', kazanimlar:["1.1. Psikolojinin Tanımı, Konusu ve Amaçları", "1.2. Psikolojinin Alt Dalları", "1.3. Psikolojinin Yöntem ve Teknikleri", "2.1.1. Gelişim Psikolojisinin Temel Kavramları", "2.1.2. Gelişimi Etkileyen Etmenler", "2.1.3. Gelişim İlkeleri", "2.2. Gelişim Dönemleri", "2.3. Gelişim Görevleri", "2.4. İnsan Zekâsı ve Yapay Zekâ", "2.5. Kişilik ve Benlik-Dijital Benlik", "3.1. Öğrenmeye Genel Bir Bakış", "3.2. Öğrenmeyi Etkileyen Temel Etmenler", "3.3. Öğrenme Türleri", "3.4. İnsan Öğrenmesi ve Makine Öğrenmesi", "4.1. Uyum Sorunları", "4.2. Uyum Sağlama", "4.3. Uyum Sağlamaya Yönelik Yaklaşımlar", "4.4. Tutum ve Olumlu-Olumsuz Sosyal Davranışlar"] },
+    { key:'aytSosyoloji', ad:'Sosyoloji',    emoji:'👥', renk:'#f97316', grad:'linear-gradient(135deg,#c2410c,#f97316)', kazanimlar:["1.1. Sosyolojinin Doğuşu", "1.2. Sosyolojik Düşünme Biçimi", "1.3. Sosyolojide Kullanılan Farklı Yöntemler", "2.1. Osmanlı’dan Cumhuriyet’e Modernleşme Süreci", "2.2. Tarihsel Bağlamda Türkiye’de Sosyolojinin Doğuşu ve Gelişimi", "2.3. Türkiye’de Sosyoloji-Edebiyat İlişkisi", "3.1. Kültür", "3.2. Toplumsal Yapı", "3.3. Toplumsal Tabakalaşma ve Toplumsal Hareketlilik", "4.1. Aile Kurumu", "4.2. Eğitim Kurumu", "4.3. Din Kurumu", "4.4. Ekonomi Kurumu", "4.5. Siyaset Kurumu", "4.6. Toplumsal Kurumlar Arasındaki İlişkiler", "5.1. İslam Karşıtlığı", "5.2. Küreselleşmenin Toplumsal Etkileri", "5.3. Yapay Zekâ Kaynaklı Toplumsal Sorunlar"] },
+    { key:'aytMantik', ad:'Mantık',       emoji:'🔎', renk:'#14b8a6', grad:'linear-gradient(135deg,#0f766e,#14b8a6)', kazanimlar:["1.1. Bilim Olarak Mantığın Neliği","1.2. Mantığın Tarihsel Gelişiminin Temel Evreleri","1.3. Mantığın Temel Kavramsal Çerçevesi","2.1. Aristotelesçi Mantıkta Kavram ve Terim","2.2. Aristotelesçi Mantıkta Önerme","2.3. Aristotelesçi Mantıkta Çıkarım","3.1. Sembolik Mantığın Ayırt Edici Özellikleri ve Önemi","3.2. Eklemler Mantığı","3.3. Niceleme / Yüklemler Mantığı","4.1. Mantığın Uygulama Alanları","4.2. Mantık Çeşitleri","4.3. Mantığın Günlük Hayattaki Yeri"] }
   ],
   YDT: [
     { key:'ydtIngilizce', ad:'İngilizce', emoji:'🇬🇧', renk:'#0ea5e9', grad:'linear-gradient(135deg,#0c4a6e,#0ea5e9)', kazanimlar:['VOCABULARY','GRAMMAR','CLOZE TEST','SENTENCE COMPLETION','PARAGRAPH COMPREHENSION','DIALOGUE COMPLETION','RESTATEMENT','SITUATION','PARAGRAPH COMPLETION','TRANSLATION (ENG.-TUR.)','TRANSLATION (TUR.-ENG.)','IRRELEVANT SENTENCE'] }
