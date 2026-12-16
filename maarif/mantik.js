@@ -59,10 +59,101 @@ function sbVgDersByKey(key) {
   return null;
 }
 
-function sbSecSinav(s) { sbNav.sinav = s; renderSoruBankasi(document.getElementById('mainContent')); }
+function sbSecSinav(s) { sbNav.sinav = s; if (s === 'GT') { gtNav.ders = null; gtNav.uyari = null; sbDersState.secilenDers = null; sbState.secilenKonu = null; sbState.seviye = null; } renderSoruBankasi(document.getElementById('mainContent')); }
 function sbGeriSinav() { sbNav.sinav = null; sbDersState.secilenDers = null; renderSoruBankasi(document.getElementById('mainContent')); }
 
+// ── Gelişim Testleri (GT): Türkçe + Matematik temel beceri çalışmaları ──
+// Soru eklendiğinde ders anahtarı 'gtTurkce' / 'gtMatematik', konu alanı aşağıdaki konu adlarından biri olmalı.
+const GT_DERSLER = [
+  { key: 'gtTurkce', ad: 'Türkçe', gorselKey: 'tytTurkce', emoji: '📖', konular: [
+    'Sözcükte Anlam', 'Cümlede Anlam', 'Paragrafta Anlam' ] },
+  { key: 'gtMatematik', ad: 'Matematik', gorselKey: 'tytMatematik', emoji: '➗', konular: [
+    'Toplama-Çıkarma', 'Çarpma ve İşlem Önceliği', '+ ve − ile İlgili Çalışmalar', 'Parantez Açma ve Kapama',
+    'Sadeleştirme Çalışmaları', 'Rasyonel Sayılar', 'Ondalık Sayılar', 'Oran Orantı', 'Basit Denklemlerin Çözümü',
+    'Rasyonel Denklemler 1', 'Rasyonel Denklemler 2', 'İki Bilinmeyenli Denklemler', 'İkinci Dereceden Basit Denklemler',
+    'Basit Eşitsizlikler', 'Mutlak Değer', 'Üslü İfadeler', 'Köklü İfadeler', 'Çarpanlara Ayırma' ] }
+];
+let gtNav = { ders: null, uyari: null };
+function gtSecDers(k) { gtNav.ders = k; gtNav.uyari = null; renderSoruBankasi(document.getElementById('mainContent')); window.scrollTo(0, 0); }
+function gtGeri() {
+  if (gtNav.ders) { gtNav.ders = null; gtNav.uyari = null; renderSoruBankasi(document.getElementById('mainContent')); }
+  else sbGeriSinav();
+}
+function gtKonuAc(dersKey, ki) {
+  const d = GT_DERSLER.find(x => x.key === dersKey);
+  if (!d) return;
+  const konu = d.konular[ki];
+  const n = SORULAR.filter(q => q.ders === dersKey && q.konu === konu).length;
+  if (n > 0) {
+    // Mevcut soru çözme akışına bağlan: ders + konu seçili, seviye (Test 1–5) seçim ekranı açılır
+    gtNav.uyari = null;
+    sbDersState.secilenDers = dersKey;
+    sbState.secilenKonu = konu;
+    sbState.seviye = null;
+    sbState.seviyeGecici = null;
+    sbState.filtre = 'Tümü';
+    sbState.soruIdx = 0;
+    renderSoruBankasi(document.getElementById('mainContent'));
+    window.scrollTo(0, 0);
+    return;
+  }
+  gtNav.uyari = ki;
+  renderSoruBankasi(document.getElementById('mainContent'));
+}
+// Test seçim ekranından GT konu listesine dönüş
+function gtKonuyaDon() {
+  sbDersState.secilenDers = null; sbState.secilenKonu = null; sbState.seviye = null; sbState.seviyeGecici = null;
+  renderSoruBankasi(document.getElementById('mainContent'));
+  window.scrollTo(0, 0);
+}
+function renderSbGelisim(el) {
+  const geriAd = gtNav.ders ? 'Gelişim Testleri' : 'Sınav Türleri';
+  const baslik = (alt) => `
+    <div style="padding:20px 0 8px;">
+      <button class="btn-link" onclick="gtGeri()" style="text-align:left;margin:0 0 6px;padding:0;display:flex;align-items:center;gap:6px;"><img src="${GERI_TUS_ICON}" style="width:44px;height:44px;">${geriAd}</button>
+      <div style="font-family:'Playfair Display',serif;font-size:1.5rem;font-weight:900;">🧭 ${alt}</div>
+    </div>`;
+  const d = GT_DERSLER.find(x => x.key === gtNav.ders);
+  if (!d) {
+    el.innerHTML = `
+    <div class="fade-up sb-bg">
+      ${baslik('Gelişim Testleri')}
+      <div style="font-size:0.82rem;color:var(--text3);margin:0 0 10px;">Çalışmak istediğin dersi seç</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;max-width:300px;margin:8px auto 0;">
+        ${GT_DERSLER.map(x => {
+          const grad = x.key === 'gtTurkce' ? 'linear-gradient(135deg,#b45309,#f59e0b)' : 'linear-gradient(135deg,#1d4ed8,#3b82f6)';
+          const nSoru = SORULAR.filter(q => q.ders === x.key).length;
+          return `<div onclick="gtSecDers('${x.key}')" style="background:${grad};border-radius:18px;padding:22px 12px 16px;cursor:pointer;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,0.25);">
+            <div style="font-size:2.2rem;line-height:1;margin-bottom:14px;">${x.emoji}</div>
+            <div style="font-weight:900;font-size:0.95rem;line-height:1.25;">GT ${x.ad}</div>
+            <div style="margin-top:12px;font-size:0.65rem;background:rgba(255,255,255,0.22);padding:3px 8px;border-radius:20px;display:inline-block;font-weight:700;">${x.konular.length} konu${nSoru ? '' : ' · Yakında'}</div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+    return;
+  }
+  const satirlar = d.konular.map((k, ki) => {
+    const n = SORULAR.filter(q => q.ders === d.key && q.konu === k).length;
+    const uyari = gtNav.uyari === ki
+      ? `<div style="background:#fff7e6;border:1px solid #f3d38a;border-radius:10px;padding:8px 12px;margin:-4px 0 10px;font-size:0.78rem;color:#8a5a00;font-weight:700;">🔜 Bu konunun soruları hazırlanıyor, çok yakında eklenecek.</div>` : '';
+    return `
+      <div onclick="gtKonuAc('${d.key}',${ki})" style="background:#fff;border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:10px;display:flex;align-items:center;gap:10px;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.06);">
+        <span style="background:var(--surface2);color:var(--text2);min-width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:0.8rem;">${ki + 1}</span>
+        <span style="flex:1;font-weight:700;font-size:0.9rem;">${k}</span>
+        <span style="font-size:0.72rem;font-weight:700;color:${n ? 'var(--green)' : 'var(--text3)'};">${n ? (n >= 30 ? Math.floor(n / 30) + ' test · ' : '') + n + ' soru' : '🔜 Yakında'}</span>
+      </div>${uyari}`;
+  }).join('');
+  el.innerHTML = `
+  <div class="fade-up sb-bg">
+    ${baslik('GT ' + d.ad)}
+    <div style="font-size:0.82rem;color:var(--text3);margin:0 0 10px;">Çalışmak istediğin konuyu seç</div>
+    ${satirlar}
+  </div>`;
+}
+
 function renderSoruBankasi(el) {
+  if (sbNav.sinav === 'GT' && !sbDersState.secilenDers) { renderSbGelisim(el); return; }
   // 1) Sınav türü seçimi
   if (!sbDersState.secilenDers && !sbNav.sinav) {
     el.innerHTML = `
@@ -76,11 +167,10 @@ function renderSoruBankasi(el) {
         </div>
         <div style="width:120px;height:2px;margin:8px auto 0;background:linear-gradient(90deg,transparent,var(--accent),transparent);"></div>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:20px;max-width:280px;margin-left:auto;margin-right:auto;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:20px;max-width:300px;margin-left:auto;margin-right:auto;">
+        <img onclick="sbSecSinav('GT')" src='${SB_SINAV_BANNER.GT}' style="width:100%;height:auto;display:block;border-radius:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,0.3);">
         <img onclick="sbSecSinav('TYT')" src='${SB_SINAV_BANNER.TYT}' style="width:100%;height:auto;display:block;border-radius:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,0.3);">
         <img onclick="sbSecSinav('AYT')" src='${SB_SINAV_BANNER.AYT}' style="width:100%;height:auto;display:block;border-radius:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,0.3);">
-      </div>
-      <div style="width:calc(50% - 7px);max-width:133px;margin:14px auto 0;">
         <img onclick="sbSecSinav('YDT')" src='${SB_SINAV_BANNER.YDT}' style="width:100%;height:auto;display:block;border-radius:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,0.3);">
       </div>
     </div>`;
@@ -128,8 +218,10 @@ function renderSoruBankasi(el) {
   const dersKey = sbDersState.secilenDers;
   const dersSorular = SORULAR.filter(s => s.ders === dersKey);
   const vgD = sbVgDersByKey(dersKey);
+  const gtD = (typeof GT_DERSLER !== 'undefined') ? GT_DERSLER.find(x => x.key === dersKey) : null;
   const dersInfo = vgD
     ? { key: dersKey, ad: vgD.grupAd + ' ' + vgD.ad, logo: vgD.emoji, renk: vgD.renk, grad: vgD.grad }
+    : gtD ? { key: dersKey, ad: 'GT ' + gtD.ad, logo: gtD.emoji, renk: dersKey === 'gtTurkce' ? '#b45309' : '#1d4ed8', grad: dersKey === 'gtTurkce' ? 'linear-gradient(135deg,#b45309,#f59e0b)' : 'linear-gradient(135deg,#1d4ed8,#3b82f6)' }
     : (SB_DERSLER.find(d => d.key === dersKey) || SB_DERSLER[0]);
   // Konular müfredattan (Veri Girişi ile aynı listeler); yoksa sorulardan türet
   const konular = ['Tümü', ...(vgD ? vgD.kazanimlar : [...new Set(dersSorular.map(s => s.konu))])];
@@ -174,7 +266,7 @@ function renderSoruBankasi(el) {
   }
 
   // ── SEVİYE SEÇİM EKRANI (Başlangıç / Beceri-Bağlam / Çıkmış) — modüler kart tasarımı ──
-  if (sbState.seviye && ['baslangic','orta','zor','beceri','ileri','cikmis'].indexOf(sbState.seviye) === -1) sbState.seviye = null; // eski kolay/orta/zor kayıtlarını temizle
+  if (sbState.seviye && ['baslangic','orta','zor','beceri','ileri','cikmis'].indexOf(sbState.seviye) === -1 && !/^gt\d+$/.test(sbState.seviye)) sbState.seviye = null; // eski kolay/orta/zor kayıtlarını temizle
   if (sbState.seviye === null) {
     const konuAd = sbState.secilenKonu === 'Tümü' ? 'Tüm Sorular' : sbState.secilenKonu;
     const konuSorular = dersSorular.filter(s => sbState.secilenKonu === 'Tümü' || s.konu === sbState.secilenKonu);
@@ -183,8 +275,8 @@ function renderSoruBankasi(el) {
     const konuCozulen = cozulduSay(konuSorular);
     const dersToplam = dersSorular.length;
     const dersCozulen = cozulduSay(dersSorular);
-    const svRenkler = { baslangic: '#22c55e', orta: '#f59e0b', zor: '#e11d48', beceri: '#6366f1', ileri: '#e11d48', cikmis: '#fb923c' };
-    const svAdlar = { baslangic: 'Başlangıç', orta: 'Orta', zor: 'Zor', beceri: 'Beceri-Bağlam', ileri: 'İleri Seviye', cikmis: 'Çıkmış' };
+    const svRenkler = { baslangic: '#22c55e', orta: '#f59e0b', zor: '#e11d48', beceri: '#6366f1', ileri: '#e11d48', cikmis: '#fb923c', gt1: '#22c55e', gt2: '#84cc16', gt3: '#f59e0b', gt4: '#f97316', gt5: '#e11d48' };
+    const svAdlar = { baslangic: 'Başlangıç', orta: 'Orta', zor: 'Zor', beceri: 'Beceri-Bağlam', ileri: 'İleri Seviye', cikmis: 'Çıkmış' , gt1: 'Test 1', gt2: 'Test 2', gt3: 'Test 3', gt4: 'Test 4', gt5: 'Test 5' };
     if (typeof sbState.seviyeGecici === 'undefined') sbState.seviyeGecici = null;
 
     const kart = (sv) => {
@@ -199,8 +291,8 @@ function renderSoruBankasi(el) {
                  box-shadow:${secili ? '0 4px 16px rgba(245,200,66,0.35)' : '0 2px 8px rgba(0,0,0,0.06)'};">
           ${bitti ? '<span style="position:absolute;top:10px;right:10px;width:22px;height:22px;border-radius:50%;background:#22c55e;color:#fff;font-size:0.78rem;font-weight:900;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(34,197,94,0.45);">✓</span>' : ''}
           <div style="display:flex;align-items:center;gap:7px;margin-bottom:8px;">
-            <span style="width:10px;height:10px;border-radius:50%;background:${svRenkler[sv]};display:inline-block;"></span>
-            <span style="font-weight:800;font-size:1rem;color:#1f2937;">${svAdlar[sv]}</span>
+            <span style="width:10px;height:10px;border-radius:50%;background:${svRenkler[sv] || ['#22c55e','#84cc16','#f59e0b','#f97316','#e11d48'][Math.min(4, Math.floor((parseInt(String(sv).slice(2)) - 1) / 3))]};display:inline-block;"></span>
+            <span style="font-weight:800;font-size:1rem;color:#1f2937;">${svAdlar[sv] || ('Test ' + String(sv).replace(/^gt/, ''))}</span>
           </div>
           <div style="display:flex;align-items:center;gap:5px;font-size:0.76rem;color:var(--text3);">
             <span>📋</span><span>${cozulen}/${toplam} Çözüldü</span>
@@ -211,7 +303,7 @@ function renderSoruBankasi(el) {
     el.innerHTML = `
     <div class="fade-up sb-bg" style="max-width:480px;margin:0 auto;">
       <div style="display:flex;align-items:center;gap:10px;padding:16px 0 4px;">
-        <button onclick="sbState.secilenKonu=null;sbState.seviye=null;renderSoruBankasi(document.getElementById('mainContent'))" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px 12px;font-size:0.82rem;color:var(--text2);cursor:pointer;display:flex;align-items:center;gap:6px;"><img src="${GERI_TUS_ICON}" style="width:44px;height:44px;">Konular</button>
+        <button onclick="${gtD ? 'gtKonuyaDon()' : `sbState.secilenKonu=null;sbState.seviye=null;renderSoruBankasi(document.getElementById('mainContent'))`}" style="background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px 12px;font-size:0.82rem;color:var(--text2);cursor:pointer;display:flex;align-items:center;gap:6px;"><img src="${GERI_TUS_ICON}" style="width:44px;height:44px;">Konular</button>
       </div>
 
       <div style="background:#fff;border-radius:22px;padding:22px 20px;margin-top:10px;box-shadow:0 4px 20px rgba(0,0,0,0.08);">
@@ -222,10 +314,10 @@ function renderSoruBankasi(el) {
         </div>
 
         <div style="font-weight:800;font-size:1.05rem;color:#1f2937;margin-bottom:4px;">Soru Türünü Seçin</div>
-        <div style="font-size:0.78rem;color:var(--text3);margin-bottom:16px;line-height:1.4;">${dersKey === 'ydtIngilizce' ? 'Başlangıç, orta, zor veya çıkmış sorulardan birini seç' : 'Başlangıç, beceri-bağlam, ileri seviye veya çıkmış sorulardan birini seç'}</div>
+        <div style="font-size:0.78rem;color:var(--text3);margin-bottom:16px;line-height:1.4;">${gtD ? 'Testler kolaydan zora doğru sıralıdır. Sırayla çözmen önerilir.' : dersKey === 'ydtIngilizce' ? 'Başlangıç, orta, zor veya çıkmış sorulardan birini seç' : 'Başlangıç, beceri-bağlam, ileri seviye veya çıkmış sorulardan birini seç'}</div>
 
         <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:18px;">
-          ${dersKey === 'ydtIngilizce' ? kart('baslangic') + kart('orta') + kart('zor') : kart('baslangic') + kart('beceri') + kart('ileri')}${(state.csAcik !== false) ? kart('cikmis') : ''}
+          ${gtD ? [...new Set(konuSorular.map(q => q.seviye).filter(v => /^gt\d+$/.test(v || '')))].sort((a, b) => parseInt(a.slice(2)) - parseInt(b.slice(2))).map(kart).join('') : (dersKey === 'ydtIngilizce' ? kart('baslangic') + kart('orta') + kart('zor') : kart('baslangic') + kart('beceri') + kart('ileri')) + ((state.csAcik !== false) ? kart('cikmis') : '')}
         </div>
 
         <button onclick="${sbState.seviyeGecici ? `sbSecSeviye('${sbState.seviyeGecici}')` : `alert('Lütfen önce bir soru türü seç.')`}"
@@ -469,6 +561,7 @@ function sbSonucGosterYeniden() {
 }
 function dersInfoAd(key) {
   const d = sbVgDersByKey(key);
+  if (!d && typeof GT_DERSLER !== 'undefined') { const g = GT_DERSLER.find(x => x.key === key); if (g) return 'GT ' + g.ad; }
   return d ? d.grupAd + ' ' + d.ad : (SB_DERSLER.find(x => x.key === key) || {}).ad || '';
 }
 
