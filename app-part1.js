@@ -1,7 +1,7 @@
 /* === SINAV SEÇİMİ (2027 YKS ↔ 2028 Maarif) — sabitler === */
 const HEDEF_SINAV = '2027';
 const KEY_EK = '';
-const SINAV_URL = { '2027': null, 'maarif': 'maarif/index.html?v=96' };
+const SINAV_URL = { '2027': null, 'maarif': 'maarif/index.html?v=98' };
 const SINAV_BILGI = {
   '2027':   { ad: '2027 YKS',           kisa: '2027 YKS',  alt: 'Mevcut müfredat · TYT / AYT / YDT', ikon: '📘' },
   'maarif': { ad: '2028 YKS · Maarif',  kisa: '2028 Maarif', alt: 'Yeni Maarif modeli · TYT / AYT / YDT', ikon: '🆕' }
