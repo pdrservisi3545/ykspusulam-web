@@ -68,7 +68,7 @@ const GT_DERSLER = [
   { key: 'gtTurkce', ad: 'Türkçe', gorselKey: 'tytTurkce', emoji: '📖', konular: [
     'Sözcükte Anlam', 'Cümlede Anlam', 'Paragrafta Anlam' ] },
   { key: 'gtMatematik', ad: 'Matematik', gorselKey: 'tytMatematik', emoji: '➗', konular: [
-    'Toplama-Çıkarma', 'Çarpma ve İşlem Önceliği', '+ ve − ile İlgili Çalışmalar', 'Parantez Açma ve Kapama',
+    'Toplama-Çıkarma', 'Çarpma ve İşlem Önceliği', '+ ve − ile İlgili Çalışmalar', 'Öğrendiklerimi Pekiştiriyorum', 'Harfli İfadelerle İşlem ve Parantez Açma-Kapama',
     'Sadeleştirme Çalışmaları', 'Rasyonel Sayılar', 'Ondalık Sayılar', 'Oran Orantı', 'Basit Denklemlerin Çözümü',
     'Rasyonel Denklemler 1', 'Rasyonel Denklemler 2', 'İki Bilinmeyenli Denklemler', 'İkinci Dereceden Basit Denklemler',
     'Basit Eşitsizlikler', 'Mutlak Değer', 'Üslü İfadeler', 'Köklü İfadeler', 'Çarpanlara Ayırma' ] }

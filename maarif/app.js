@@ -658,6 +658,16 @@ function tvTkPctYaz(p) { return p === null ? '—' : (p < 0 ? '-%' + Math.abs(p)
 function tvTkTarih(ts) { if (!ts) return ''; const dt = new Date(ts); return isNaN(dt) ? '' : String(dt.getDate()).padStart(2, '0') + '.' + String(dt.getMonth() + 1).padStart(2, '0') + '.' + dt.getFullYear(); }
 function tvTkYakinda(sn) { try { return typeof maarifYakindaMi === 'function' && maarifYakindaMi(sn); } catch (e) { return false; } }
 
+// Gelişim Testleri (GT): öğretmen ekranlarında TYT/AYT/YDT'nin yanında ayrı bir bölüm olarak listelenir
+function tvTkGtDersler() {
+  try { return (typeof GT_DERSLER !== 'undefined' ? GT_DERSLER : []).map(g => ({ key: g.key, ad: g.ad, emoji: g.emoji || '📘', kazanimlar: g.konular.slice(), sinav: 'GT', gt: true })); } catch (e) { return []; }
+}
+function tvTkTumDersler() { return tvTkGtDersler().concat(vgTumDersler()); }
+// Dersin seviye listesi: GT'de testler (gt1, gt2, …) 'Test N' olarak, diğerlerinde SB_SEVIYELER
+function tvTkSevListe(d, grup) {
+  if (!d.gt) return SB_SEVIYELER;
+  return Object.keys(grup || {}).filter(k => /^gt\d+$/.test(k)).sort((a, b) => parseInt(a.slice(2), 10) - parseInt(b.slice(2), 10)).map(k => [k, '📝', 'Test ' + parseInt(k.slice(2), 10)]);
+}
 // SORULAR → { 'ders|konu': { seviye: [soru] } } ve ders başına listede olmayan ek konular
 let _tkIdx = null, _tkIdxN = -1, _tkEk = {};
 function tvTkIndex() {
@@ -666,7 +676,7 @@ function tvTkIndex() {
   const sev = {}; SB_SEVIYELER.forEach(x => { sev[x[0]] = 1; });
   const idx = {}; _tkEk = {};
   (typeof SORULAR !== 'undefined' ? SORULAR : []).forEach(q => {
-    if (!q || !q.konu || !q.ders || !sev[q.seviye]) return;
+    if (!q || !q.konu || !q.ders || !(sev[q.seviye] || /^gt\d+$/.test(q.seviye || ''))) return;
     const k = q.ders + '|' + q.konu;
     if (!idx[k]) { idx[k] = {}; (_tkEk[q.ders] = _tkEk[q.ders] || []).push(q.konu); }
     (idx[k][q.seviye] = idx[k][q.seviye] || []).push(q);
@@ -686,7 +696,7 @@ function tvTkKonuVeri(s, d, ki, kesim) {
   const grup = tvTkIndex()[d.key + '|' + konuAd] || {};
   const sb = s.sb || {}, cev = sb.cevaplar || {}, ts = sb.cevapTs || {};
   const sev = [];
-  SB_SEVIYELER.forEach(x => {
+  tvTkSevListe(d, grup).forEach(x => {
     const liste = grup[x[0]]; if (!liste || !liste.length) return;
     let c = 0, dd = 0, yy = 0, fc = 0, fd = 0, fy = 0, son = 0;
     liste.forEach(q => {
@@ -701,7 +711,7 @@ function tvTkKonuVeri(s, d, ki, kesim) {
   });
   const vg = [];
   let vD = 0, vY = 0, vB = 0, fvD = 0, fvY = 0, fvB = 0, vSon = 0;
-  if (ki < d.kazanimlar.length) {
+  if (!d.gt && ki < d.kazanimlar.length) {
     const max = vgKonuTestSayisi(d.key, ki);
     for (let t = 1; t <= max; t++) {
       const v = vgSGetir(s, 'vgkz_' + d.key + '_' + ki + '_' + t) || {};
@@ -738,7 +748,7 @@ function tvTkSureSecici() {
 }
 // "Sorular" tuşu: öğrencinin o konuda (ve istenirse seviyede) çözdüğü soruları Çözülen Sorular ekranında açar
 function tvTkSorular(studentId, dersKey, ki, sv) {
-  const d = vgTumDersler().find(x => x.key === dersKey); if (!d) return;
+  const d = tvTkTumDersler().find(x => x.key === dersKey); if (!d) return;
   const b = kvzDersBilgi(dersKey) || {};
   tvCs = { kaynak: 'sb', sinav: b.sinav || d.sinav || null, ders: dersKey, konu: tvTkKonular(d)[ki], sv: sv || null, from: 'tk', deneme: null, filtre: 'hepsi', limit: 20 };
   tvGo('student', studentId, 'cozulen');
@@ -748,7 +758,7 @@ function renderTamamlananKonular(o) {
   const s = getStudentState(o.id);
   const baslik = (t, geri) => `<div style="display:flex;align-items:center;gap:10px;margin-bottom:12px;">${geri ? `<button class="btn-link" style="margin:0;" onclick="tvTkGeri()">← Geri</button>` : ''}<h3 style="font-size:1rem;margin:0;">${t}</h3></div>`;
   if (!s) return '<div class="pmeta">Bu öğrencinin verisi henüz bulunamadı. Öğrenci veri girdiğinde burada görünecek.</div>';
-  const dersler = vgTumDersler().filter(d => !tvTkYakinda(d.sinav));
+  const dersler = tvTkTumDersler().filter(d => !tvTkYakinda(d.sinav));
   const kesim = tvTkKesim();
 
   // ── 1) DERS LİSTESİ ──
@@ -773,7 +783,7 @@ function renderTamamlananKonular(o) {
         + (dikkat.length > 8 ? `<div class="pmeta" style="margin-top:6px;">… ve ${dikkat.length - 8} konu daha (ders içinde "Önce sorunlular" sıralamasıyla görebilirsin).</div>` : '')
         + `</div>`;
     }
-    ['TYT', 'AYT', 'YDT'].forEach(sn => {
+    ['GT', 'TYT', 'AYT', 'YDT'].forEach(sn => {
       const grup = dersler.filter(d => d.sinav === sn);
       if (!grup.length) return;
       html += `<div style="font-weight:800;font-size:0.86rem;margin:${html.indexOf('panel-list-item') > -1 ? 14 : 4}px 0 8px;">${sn}</div>`;
@@ -3048,20 +3058,20 @@ function renderCozulenSorular(o) {
   // ── SORU BANKASI ──
   if (tvCs.kaynak === 'sb') {
     const hepsi = tvCsSbOgeler(s);
-    const dersBilgi = key => { const b = kvzDersBilgi(key); return b ? { sinav: b.sinav, ad: b.ad, emoji: b.emoji } : { sinav: 'Diğer', ad: key, emoji: '📘' }; };
+    const dersBilgi = key => { const b = kvzDersBilgi(key); if (b) return { sinav: b.sinav, ad: b.ad, emoji: b.emoji }; const g = tvTkGtDersler().find(x => x.key === key); return g ? { sinav: 'GT', ad: g.ad, emoji: g.emoji } : { sinav: 'Diğer', ad: key, emoji: '📘' }; };
     // sınav seçimi
     if (!tvCs.sinav) {
       const kart = sn => {
         const l = hepsi.filter(x => dersBilgi(x.q.ders).sinav === sn), c = tvCsSayilar(l);
         return `<div class="panel-list-item" style="cursor:pointer;" onclick="tvCsSinav('${sn}')"><div><div class="pname">${sn}</div><div class="pmeta">${c.toplam ? c.toplam + ' soru · ✅ ' + c.d + ' · ❌ ' + c.y : 'Çözülen soru yok'}</div></div><div style="font-size:1.2rem;">›</div></div>`;
       };
-      return baslik('📝 Soru Bankası — Bölüm Seç', true) + ['TYT', 'AYT', 'YDT'].map(kart).join('') +
+      return baslik('📝 Soru Bankası — Bölüm Seç', true) + ['GT', 'TYT', 'AYT', 'YDT'].map(kart).join('') +
         (hepsi.some(x => dersBilgi(x.q.ders).sinav === 'Diğer') ? kart('Diğer') : '');
     }
     // ders seçimi (yalnızca çözülen sorusu olan dersler)
     if (!tvCs.ders) {
-      const dersKeys = (tvCs.sinav === 'Diğer' ? [...new Set(hepsi.filter(x => !kvzDersBilgi(x.q.ders)).map(x => x.q.ders))]
-        : (VG_DERSLER[tvCs.sinav] || []).map(d => d.key));
+      const dersKeys = (tvCs.sinav === 'Diğer' ? [...new Set(hepsi.filter(x => dersBilgi(x.q.ders).sinav === 'Diğer').map(x => x.q.ders))]
+        : tvCs.sinav === 'GT' ? tvTkGtDersler().map(d => d.key) : (VG_DERSLER[tvCs.sinav] || []).map(d => d.key));
       const satirlar = dersKeys.map(k => {
         const l = hepsi.filter(x => x.q.ders === k); if (!l.length) return '';
         const c = tvCsSayilar(l), b = dersBilgi(k);
@@ -3073,7 +3083,7 @@ function renderCozulenSorular(o) {
     // soru listesi
     const b = dersBilgi(tvCs.ders);
     const liste = hepsi.filter(x => x.q.ders === tvCs.ders && (!tvCs.konu || x.q.konu === tvCs.konu) && (!tvCs.sv || x.q.seviye === tvCs.sv)).sort((x, y) => (y.ts || 0) - (x.ts || 0));
-    if (tvCs.konu) { const svAd = (SB_SEVIYELER.find(z => z[0] === tvCs.sv) || [])[2]; return baslik('🧾 ' + tvCs.konu + (svAd ? ' — ' + svAd : '') + ' — Çözülen Sorular', true) + '<div class="pmeta" style="margin-bottom:10px;">En son çözülen en üstte.</div>' + (liste.length ? tvCsKartListesi(liste, false) : '<div class="pmeta">Bu konuda çözülen soru yok.</div>'); }
+    if (tvCs.konu) { const svAd = (SB_SEVIYELER.find(z => z[0] === tvCs.sv) || [])[2] || (/^gt\d+$/.test(tvCs.sv || '') ? 'Test ' + parseInt(tvCs.sv.slice(2), 10) : ''); return baslik('🧾 ' + tvCs.konu + (svAd ? ' — ' + svAd : '') + ' — Çözülen Sorular', true) + '<div class="pmeta" style="margin-bottom:10px;">En son çözülen en üstte.</div>' + (liste.length ? tvCsKartListesi(liste, false) : '<div class="pmeta">Bu konuda çözülen soru yok.</div>'); }
     return baslik('📝 ' + b.sinav + ' ' + b.ad + ' — Çözülen Sorular', true) +
       '<div class="pmeta" style="margin-bottom:10px;">En son çözülen en üstte.</div>' + tvCsKartListesi(liste, false);
   }
